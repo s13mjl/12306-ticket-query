@@ -20,13 +20,15 @@ let formPicker = null;
 function renderSubtabs() {
     if (!tabsEl) return;
     const counts = {
-        routes: state.favorites.routes.length,
-        trains: state.favorites.trains.length,
-        history: state.history.length,
+        routes: (state.favorites.routes || []).length,
+        trains: (state.favorites.trains || []).length,
+        stations: (state.favorites.stations || []).length,
+        history: (state.history || []).length,
     };
     tabsEl.innerHTML = [
         ['routes', `收藏路线 (${counts.routes})`],
         ['trains', `收藏车次 (${counts.trains})`],
+        ['stations', `收藏车站 (${counts.stations})`],
         ['history', `查询历史 (${counts.history})`],
     ]
         .map(
@@ -82,7 +84,7 @@ function renderRoutesSection(el) {
     const list = el.querySelector('[data-route-list]');
     const routes = state.favorites.routes || [];
     if (!routes.length) {
-        list.innerHTML = `<div class="empty">还没有收藏路线。在直达/中转查询页点击“收藏路线”，或在上方添加。</div>`;
+        list.innerHTML = `<div class="empty">还没有收藏路线。在直达 / 中转 / 多次中转 / 时刻表「站站」页点击“收藏路线”，或在上方添加。</div>`;
         return;
     }
     list.innerHTML = `<div class="tablebox flat"><table class="grid ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}" style="min-width:620px">
@@ -102,7 +104,7 @@ function renderRoutesSection(el) {
 function renderTrainsSection(el) {
     const trains = state.favorites.trains || [];
     if (!trains.length) {
-        el.innerHTML = `<div class="panel"><div class="empty">还没有收藏车次。在直达余票结果中点击某个车次右侧的“收藏”即可添加。</div></div>`;
+        el.innerHTML = `<div class="panel"><div class="empty">还没有收藏车次。可在直达余票结果中点击车次右侧的“收藏”，或在时刻表「车次」模式点击“收藏车次”添加。</div></div>`;
         return;
     }
     el.innerHTML = `<div class="panel"><div class="tablebox flat"><table class="grid ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}" style="min-width:680px">
@@ -111,9 +113,30 @@ function renderTrainsSection(el) {
           .map(
               (t) => `<tr class="data-row">
                 <td><span class="code" style="font-size:14px">${esc(t.trainCode)}</span></td>
-                <td>${esc(t.from.name)} → ${esc(t.to.name)}</td>
+                <td>${t.from && t.to ? `${esc(t.from.name)} → ${esc(t.to.name)}` : '<span class="station">—</span>'}</td>
                 <td class="station">${fmtDateFull(t.createdAt)}</td>
-                <td class="ops"><button data-action="train-requery" data-id="${esc(t.id)}">查今日余票</button><button data-action="train-delete" data-id="${esc(t.id)}" style="color:var(--red)">删除</button></td>
+                <td class="ops"><button data-action="train-timetable" data-id="${esc(t.id)}">查时刻表</button>${t.from && t.to ? `<button data-action="train-requery" data-id="${esc(t.id)}">查今日余票</button>` : ''}<button data-action="train-delete" data-id="${esc(t.id)}" style="color:var(--red)">删除</button></td>
+              </tr>`
+          )
+          .join('')}</tbody>
+    </table></div></div>`;
+}
+
+function renderStationsSection(el) {
+    const stations = state.favorites.stations || [];
+    if (!stations.length) {
+        el.innerHTML = `<div class="panel"><div class="empty">还没有收藏车站。在时刻表「车站」模式选择车站后点击“收藏车站”即可添加。</div></div>`;
+        return;
+    }
+    el.innerHTML = `<div class="panel"><div class="tablebox flat"><table class="grid ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}" style="min-width:560px">
+      <thead><tr><th>车站</th><th>三字码</th><th>添加时间</th><th>操作</th></tr></thead>
+      <tbody>${stations
+          .map(
+              (s) => `<tr class="data-row">
+                <td><span class="code" style="font-size:13px">${esc(s.name)}</span></td>
+                <td class="station mono">${esc(s.code)}</td>
+                <td class="station">${fmtDateFull(s.createdAt)}</td>
+                <td class="ops"><button data-action="station-timetable" data-id="${esc(s.id)}">查时刻表</button><button data-action="station-delete" data-id="${esc(s.id)}" style="color:var(--red)">删除</button></td>
               </tr>`
           )
           .join('')}</tbody>
@@ -206,6 +229,7 @@ function renderSection() {
     contentEl.appendChild(panel);
     if (activeSection === 'routes') renderRoutesSection(panel);
     else if (activeSection === 'trains') renderTrainsSection(panel);
+    else if (activeSection === 'stations') renderStationsSection(panel);
     else renderHistorySection(panel);
 
     panel.addEventListener('click', async (e) => {
@@ -244,7 +268,7 @@ function renderSection() {
             }
             if (action === 'train-requery') {
                 const train = state.favorites.trains.find((t) => t.id === id);
-                if (train) {
+                if (train?.from && train?.to) {
                     ctx.navigate('direct', {
                         requery: {
                             from: train.from,
@@ -254,6 +278,47 @@ function renderSection() {
                         },
                     });
                 }
+                return;
+            }
+            if (action === 'train-timetable') {
+                const train = state.favorites.trains.find((t) => t.id === id);
+                if (train) {
+                    ctx.navigate('timetable', {
+                        requery: {
+                            mode: 'train',
+                            trainCode: train.trainCode,
+                            date: state.today,
+                        },
+                    });
+                }
+                return;
+            }
+            if (action === 'station-timetable') {
+                const station = (state.favorites.stations || []).find((s) => s.id === id);
+                if (station) {
+                    ctx.navigate('timetable', {
+                        requery: {
+                            mode: 'station',
+                            station: { code: station.code, name: station.name },
+                            date: state.today,
+                        },
+                    });
+                }
+                return;
+            }
+            if (action === 'station-delete') {
+                const ok = await confirmDialog('确定删除这条收藏车站吗？', {
+                    title: '删除收藏车站',
+                    okText: '删除',
+                    danger: true,
+                });
+                if (!ok) return;
+                const data = await api(`/api/favorites/stations/${encodeURIComponent(id)}`, {
+                    method: 'DELETE',
+                });
+                state.favorites = data.favorites;
+                renderSection();
+                toast('收藏车站已删除', 'success', { timeout: 1600 });
                 return;
             }
             if (action === 'train-delete') {

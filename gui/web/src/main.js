@@ -147,7 +147,7 @@ async function boot() {
         state.today = data.today;
         state.dataDir = data.dataDir;
         state.settings = { ...state.settings, ...data.settings };
-        state.favorites = data.favorites || { routes: [], trains: [] };
+        state.favorites = data.favorites || { routes: [], trains: [], stations: [] };
         state.history = data.history || [];
         state.monitors = data.monitors || [];
         state.monitorHits = data.monitorHits || [];

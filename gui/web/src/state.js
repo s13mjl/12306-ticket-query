@@ -9,7 +9,7 @@ export const state = {
         density: 'compact',
     },
     today: '',
-    favorites: { routes: [], trains: [] },
+    favorites: { routes: [], trains: [], stations: [] },
     history: [],
     monitors: [],
     monitorHits: [],

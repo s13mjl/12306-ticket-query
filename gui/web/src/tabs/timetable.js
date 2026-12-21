@@ -1,7 +1,7 @@
 import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
-import { openRouteFavoritesMenu } from '../route-favorites.js';
+import { openFavoritesMenu } from '../route-favorites.js';
 import { addDaysStr, downloadExportFile, esc, fmtTime, toCsv, toast } from '../ui.js';
 
 let rootEl = null;
@@ -47,6 +47,25 @@ const SORT_OPTIONS = {
         ['duration-asc', '按历时'],
         ['code-asc', '按车次'],
     ],
+};
+
+// 三种收藏各自独立：车次模式收藏车次，车站模式收藏车站，站站模式收藏路线
+const FAV_META = {
+    train: {
+        label: '收藏车次',
+        title: '把当前车次保存为收藏车次',
+        myTitle: '从收藏的车次中一键填入并查询车次时刻表',
+    },
+    station: {
+        label: '收藏车站',
+        title: '把当前车站保存为收藏车站',
+        myTitle: '从收藏的车站中一键填入并查询车站时刻表',
+    },
+    stationPair: {
+        label: '收藏路线',
+        title: '把当前出发站 → 到达站保存为收藏路线',
+        myTitle: '从收藏的路线中一键填入出发/到达站并查询站站时刻表',
+    },
 };
 
 const T = {
@@ -624,6 +643,12 @@ function updateModeUi() {
     T.els.stationField?.classList.toggle('hidden', T.mode !== 'station');
     T.els.pairGroup?.classList.toggle('hidden', T.mode !== 'stationPair');
     if (T.queryBtn) T.queryBtn.textContent = MODE_META[T.mode]?.action || '查询时刻表';
+    const favMeta = FAV_META[T.mode] || FAV_META.stationPair;
+    if (T.els.favBtn) {
+        T.els.favBtn.textContent = favMeta.label;
+        T.els.favBtn.title = favMeta.title;
+    }
+    if (T.els.myFavBtn) T.els.myFavBtn.title = favMeta.myTitle;
 }
 
 function setMode(mode) {
@@ -642,6 +667,33 @@ function setMode(mode) {
 export function render(container, context) {
     rootEl = container;
     rootEl.innerHTML = '';
+    const requery = context?.params?.requery;
+    if (requery) {
+        querySeq++;
+        if (MODE_META[requery.mode]) T.mode = requery.mode;
+        if (requery.date) T.date = requery.date;
+        if (requery.mode === 'train') {
+            T.trainCode = String(requery.trainCode || '').trim().toUpperCase();
+        }
+        if (requery.mode === 'station') {
+            T.station = requery.station?.code
+                ? { code: requery.station.code, name: requery.station.name || requery.station.code }
+                : null;
+        }
+        if (requery.mode === 'stationPair') {
+            T.from = requery.from?.code
+                ? { code: requery.from.code, name: requery.from.name || requery.from.code }
+                : null;
+            T.to = requery.to?.code
+                ? { code: requery.to.code, name: requery.to.name || requery.to.code }
+                : null;
+        }
+        T.result = null;
+        T.error = null;
+        T.loading = false;
+        T.filterText = '';
+        T.sort = DEFAULT_SORT[T.mode] || 'time-asc';
+    }
     if (!T.date || T.date < state.today) T.date = state.today;
     const maxDate = addDaysStr(state.today, 14);
     if (T.date > maxDate) T.date = maxDate;
@@ -752,38 +804,63 @@ export function render(container, context) {
     querybar.appendChild(queryBtn);
     T.queryBtn = queryBtn;
 
-    const favRouteBtn = document.createElement('button');
-    favRouteBtn.type = 'button';
-    favRouteBtn.className = 'btn';
-    favRouteBtn.textContent = '收藏路线';
-    favRouteBtn.title = '保存出发站 → 到达站为收藏路线（站站时刻表）';
-    querybar.appendChild(favRouteBtn);
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = 'btn';
+    favBtn.textContent = '收藏车次';
+    querybar.appendChild(favBtn);
 
     const myFavBtn = document.createElement('button');
     myFavBtn.type = 'button';
     myFavBtn.className = 'btn';
     myFavBtn.textContent = '我的收藏';
-    myFavBtn.title = '从收藏的路线中一键填入出发/到达站并查询站站时刻表';
     querybar.appendChild(myFavBtn);
     rootEl.appendChild(querybar);
+    T.els.favBtn = favBtn;
+    T.els.myFavBtn = myFavBtn;
 
-    favRouteBtn.addEventListener('click', async () => {
-        if (T.mode !== 'stationPair') {
-            setMode('stationPair');
-            toast('已切换到「站站」模式，请选择出发站和到达站后再收藏路线', 'warn', { timeout: 2800 });
-            return;
-        }
-        const from = T.fromPicker.getValue();
-        const to = T.toPicker.getValue();
-        if (!from || !to) {
-            toast('请先选择出发站和到达站', 'error');
-            return;
-        }
-        if (from.code === to.code) {
-            toast('出发站和到达站不能相同', 'error');
-            return;
-        }
+    favBtn.addEventListener('click', async () => {
         try {
+            if (T.mode === 'train') {
+                const trainCode = (T.trainInput?.value || '').trim().toUpperCase();
+                if (!trainCode) {
+                    toast('请输入车次号，例如 G1', 'error');
+                    T.trainInput?.focus();
+                    return;
+                }
+                const data = await api('/api/favorites/trains', {
+                    method: 'POST',
+                    body: { trainCode },
+                });
+                state.favorites = data.favorites;
+                toast(`已收藏车次 ${trainCode}`, 'success', { timeout: 2500 });
+                return;
+            }
+            if (T.mode === 'station') {
+                const station = T.stationPicker?.getValue();
+                if (!station) {
+                    toast('请先选择车站', 'error');
+                    T.stationPicker?.focus();
+                    return;
+                }
+                const data = await api('/api/favorites/stations', {
+                    method: 'POST',
+                    body: { code: station.code, name: station.name },
+                });
+                state.favorites = data.favorites;
+                toast(`已收藏车站 ${station.name}`, 'success', { timeout: 2500 });
+                return;
+            }
+            const from = T.fromPicker.getValue();
+            const to = T.toPicker.getValue();
+            if (!from || !to) {
+                toast('请先选择出发站和到达站', 'error');
+                return;
+            }
+            if (from.code === to.code) {
+                toast('出发站和到达站不能相同', 'error');
+                return;
+            }
             const data = await api('/api/favorites/routes', { method: 'POST', body: { from, to } });
             state.favorites = data.favorites;
             toast(`已收藏路线 ${from.name} → ${to.name}`, 'success', { timeout: 2500 });
@@ -792,7 +869,30 @@ export function render(container, context) {
         }
     });
     myFavBtn.addEventListener('click', () => {
-        openRouteFavoritesMenu(myFavBtn, (route) => {
+        if (T.mode === 'train') {
+            openFavoritesMenu(myFavBtn, 'trains', (item) => {
+                if (T.mode !== 'train') setMode('train');
+                if (T.trainInput) T.trainInput.value = item.trainCode;
+                T.trainCode = item.trainCode;
+                T.date = T.dateInput?.value || T.date;
+                toast(`已填入收藏车次并查询：${item.trainCode}`, 'success', { timeout: 2500 });
+                void runQuery();
+            });
+            return;
+        }
+        if (T.mode === 'station') {
+            openFavoritesMenu(myFavBtn, 'stations', (item) => {
+                if (T.mode !== 'station') setMode('station');
+                const station = { code: item.code, name: item.name };
+                T.stationPicker.setValue(station);
+                T.station = station;
+                T.date = T.dateInput?.value || T.date;
+                toast(`已填入收藏车站并查询：${station.name}`, 'success', { timeout: 2500 });
+                void runQuery();
+            });
+            return;
+        }
+        openFavoritesMenu(myFavBtn, 'routes', (route) => {
             if (T.mode !== 'stationPair') setMode('stationPair');
             T.fromPicker.setValue(route.from);
             T.toPicker.setValue(route.to);
@@ -837,6 +937,10 @@ export function render(container, context) {
 
     updateModeUi();
     renderResult();
+    if (requery) {
+        if (T.trainInput) T.trainInput.value = T.trainCode;
+        void runQuery();
+    }
 }
 
 on('settings-changed', () => {

@@ -179,8 +179,15 @@ export type FavoriteRoute = {
 export type FavoriteTrain = {
     id: string;
     trainCode: string;
-    from: StationRef;
-    to: StationRef;
+    from?: StationRef | null;
+    to?: StationRef | null;
+    createdAt: number;
+};
+
+export type FavoriteStation = {
+    id: string;
+    code: string;
+    name: string;
     createdAt: number;
 };
 
@@ -242,6 +249,7 @@ export type Settings = {
 export type Favorites = {
     routes: FavoriteRoute[];
     trains: FavoriteTrain[];
+    stations: FavoriteStation[];
 };
 
 export type AppData = {

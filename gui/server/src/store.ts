@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import type {
     AppData,
     FavoriteRoute,
+    FavoriteStation,
     FavoriteTrain,
     HistoryItem,
     MonitorHit,
@@ -29,7 +30,7 @@ function defaultData(): AppData {
     return {
         version: 1,
         settings: defaultSettings(),
-        favorites: { routes: [], trains: [] },
+        favorites: { routes: [], trains: [], stations: [] },
         history: [],
         monitors: [],
         monitorHits: [],
@@ -113,16 +114,31 @@ function normalizeData(raw: any): AppData {
                     const from = sanitizeStationRef(t?.from);
                     const to = sanitizeStationRef(t?.to);
                     const trainCode = String(t?.trainCode || '').trim().toUpperCase();
-                    if (!from || !to || !trainCode) return null;
+                    if (!trainCode) return null;
                     return {
                         id: String(t.id || randomUUID()),
                         trainCode,
-                        from,
-                        to,
+                        from: from && to ? from : null,
+                        to: from && to ? to : null,
                         createdAt: Number(t.createdAt) || Date.now(),
                     };
                 })
                 .filter(Boolean) as FavoriteTrain[];
+        }
+        if (Array.isArray(raw.favorites.stations)) {
+            base.favorites.stations = raw.favorites.stations
+                .map((s: any): FavoriteStation | null => {
+                    const code = String(s?.code || '').trim().toUpperCase();
+                    const name = String(s?.name || '').trim();
+                    if (!code || !name) return null;
+                    return {
+                        id: String(s.id || randomUUID()),
+                        code,
+                        name,
+                        createdAt: Number(s.createdAt) || Date.now(),
+                    };
+                })
+                .filter(Boolean) as FavoriteStation[];
         }
     }
     if (Array.isArray(raw.history)) {
@@ -332,22 +348,27 @@ export function deleteFavoriteRoute(id: string) {
 
 export function addFavoriteTrain(input: {
     trainCode: string;
-    from: StationRef;
-    to: StationRef;
+    from?: StationRef | null;
+    to?: StationRef | null;
 }): FavoriteTrain {
     const from = sanitizeStationRef(input.from);
     const to = sanitizeStationRef(input.to);
+    const routeFrom = from && to ? from : null;
+    const routeTo = from && to ? to : null;
     const trainCode = String(input.trainCode || '').trim().toUpperCase();
-    if (!from || !to || !trainCode) throw new Error('车次收藏信息无效');
+    if (!trainCode) throw new Error('车次收藏信息无效');
     const existing = data.favorites.trains.find(
-        (t) => t.trainCode === trainCode && t.from.code === from.code && t.to.code === to.code
+        (t) =>
+            t.trainCode === trainCode &&
+            (t.from?.code || '') === (routeFrom?.code || '') &&
+            (t.to?.code || '') === (routeTo?.code || '')
     );
     if (existing) return existing;
     const item: FavoriteTrain = {
         id: randomUUID(),
         trainCode,
-        from,
-        to,
+        from: routeFrom,
+        to: routeTo,
         createdAt: Date.now(),
     };
     data.favorites.trains.unshift(item);
@@ -357,6 +378,27 @@ export function addFavoriteTrain(input: {
 
 export function deleteFavoriteTrain(id: string) {
     data.favorites.trains = data.favorites.trains.filter((t) => t.id !== id);
+    saveStore();
+}
+
+export function addFavoriteStation(input: { code: string; name: string }): FavoriteStation {
+    const station = sanitizeStationRef(input);
+    if (!station) throw new Error('车站收藏信息无效');
+    const existing = data.favorites.stations.find((s) => s.code === station.code);
+    if (existing) return existing;
+    const item: FavoriteStation = {
+        id: randomUUID(),
+        code: station.code,
+        name: station.name,
+        createdAt: Date.now(),
+    };
+    data.favorites.stations.unshift(item);
+    saveStore();
+    return item;
+}
+
+export function deleteFavoriteStation(id: string) {
+    data.favorites.stations = data.favorites.stations.filter((s) => s.id !== id);
     saveStore();
 }
 
@@ -383,11 +425,16 @@ export function importBackup(input: { favorites?: any; history?: any }): {
                 !data.favorites.trains.some(
                     (t) =>
                         t.trainCode === train.trainCode &&
-                        t.from.code === train.from.code &&
-                        t.to.code === train.to.code
+                        (t.from?.code || '') === (train.from?.code || '') &&
+                        (t.to?.code || '') === (train.to?.code || '')
                 )
             ) {
                 data.favorites.trains.push({ ...train, id: randomUUID() });
+            }
+        }
+        for (const station of normalized.stations) {
+            if (!data.favorites.stations.some((s) => s.code === station.code)) {
+                data.favorites.stations.push({ ...station, id: randomUUID() });
             }
         }
     }

@@ -35,10 +35,12 @@ import {
 import {
     APP_VERSION,
     addFavoriteRoute,
+    addFavoriteStation,
     addFavoriteTrain,
     addHistory,
     clearHistory,
     deleteFavoriteRoute,
+    deleteFavoriteStation,
     deleteFavoriteTrain,
     deleteHistory,
     getData,
@@ -391,6 +393,18 @@ async function handleApi(
     if (path.startsWith('/api/favorites/trains/') && method === 'DELETE') {
         const id = decodeURIComponent(path.slice('/api/favorites/trains/'.length));
         deleteFavoriteTrain(id);
+        sendOk(res, { favorites: getData().favorites });
+        return true;
+    }
+    if (path === '/api/favorites/stations' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const item = addFavoriteStation({ code: body.code, name: body.name });
+        sendOk(res, { item, favorites: getData().favorites });
+        return true;
+    }
+    if (path.startsWith('/api/favorites/stations/') && method === 'DELETE') {
+        const id = decodeURIComponent(path.slice('/api/favorites/stations/'.length));
+        deleteFavoriteStation(id);
         sendOk(res, { favorites: getData().favorites });
         return true;
     }
