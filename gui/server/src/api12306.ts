@@ -419,6 +419,18 @@ function computeDates(
     return { start_date: baseDate, arrive_date: arrive.toISOString().slice(0, 10) };
 }
 
+// 12306 在 houbu_train_flag=1 时只给车次级“可候补”标记，售罄席别仍返回“无”；
+// 除无座外，其余售罄席别都应显示为候补。
+function applyWaitlistStatus(prices: Price[], ticketData: Record<string, any> | undefined): void {
+    if (String(ticketData?.houbu_train_flag ?? '') !== '1') return;
+    for (const price of prices) {
+        if (price.seat_name === '无座' || price.seat_type_code === 'W') continue;
+        if (ticketStatusKind(price.num) === 'none') {
+            price.num = '候补';
+        }
+    }
+}
+
 function parseTicketsInfo(
     ticketsData: TicketDataRaw[],
     map: Record<string, string>,
@@ -433,6 +445,7 @@ function parseTicketsInfo(
             ticket.seat_discount_info,
             ticket
         );
+        applyWaitlistStatus(prices, ticket);
         const dw_flag = extractDWFlags(ticket.dw_flag);
         const { start_date, arrive_date } = computeDates(
             ticket.start_train_date,
@@ -630,6 +643,7 @@ function parseInterlineTicketInfo(
     fallbackDate: string
 ): TicketInfo {
     const prices = extractPrices(raw.yp_info, raw.seat_discount_info, raw);
+    applyWaitlistStatus(prices, raw);
     const lishi = raw.lishi || '00:00';
     const { start_date, arrive_date } = computeDates(
         raw.start_train_date || fallbackDate.replaceAll('-', ''),
