@@ -1007,12 +1007,7 @@ export function build12306SearchUrl(
     toCode: string,
     date: string
 ): string {
-    const params = new URLSearchParams({
-        linktypeid: 'dc',
-        fs: `${fromName},${fromCode}`,
-        ts: `${toName},${toCode}`,
-        date,
-        flag: 'N,N,Y',
-    });
-    return `https://kyfw.12306.cn/otn/leftTicket/init?${params.toString()}`;
+    const fs = `${encodeURIComponent(fromName)},${encodeURIComponent(fromCode)}`;
+    const ts = `${encodeURIComponent(toName)},${encodeURIComponent(toCode)}`;
+    return `https://kyfw.12306.cn/otn/leftTicket/init?linktypeid=dc&fs=${fs}&ts=${ts}&date=${encodeURIComponent(date)}&flag=N,N,Y`;
 }

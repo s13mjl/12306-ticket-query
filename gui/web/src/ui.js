@@ -282,14 +282,10 @@ export function seatSummaryOf(ticket) {
 }
 
 export function buildBuyUrl(fromName, fromCode, toName, toCode, date) {
-    const params = new URLSearchParams({
-        linktypeid: 'dc',
-        fs: `${fromName},${fromCode}`,
-        ts: `${toName},${toCode}`,
-        date,
-        flag: 'N,N,Y',
-    });
-    return `https://kyfw.12306.cn/otn/leftTicket/init?${params.toString()}`;
+    // 12306 的余票查询页按原始逗号拆分 fs/ts/flag，不能用 URLSearchParams（会把逗号编码成 %2C 导致站名无法解析、列表空白）
+    const fs = `${encodeURIComponent(fromName)},${encodeURIComponent(fromCode)}`;
+    const ts = `${encodeURIComponent(toName)},${encodeURIComponent(toCode)}`;
+    return `https://kyfw.12306.cn/otn/leftTicket/init?linktypeid=dc&fs=${fs}&ts=${ts}&date=${encodeURIComponent(date)}&flag=N,N,Y`;
 }
 
 export function parseTrainCodesInput(value) {
