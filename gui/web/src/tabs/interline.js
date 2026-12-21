@@ -518,7 +518,9 @@ export function render(container, context) {
                 I.middlePicker.setValue(null);
                 I.middle = null;
             }
-            toast(`已填入收藏路线：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
+            I.date = I.dateInput.value || I.date;
+            toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
+            void runQuery({ recordHistory: true });
         });
     });
 

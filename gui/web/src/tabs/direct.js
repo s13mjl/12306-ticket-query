@@ -1060,7 +1060,9 @@ export function render(container, context) {
             S.toPicker.setValue(route.to);
             S.from = route.from;
             S.to = route.to;
-            toast(`已填入收藏路线：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
+            S.date = S.dateInput.value || S.date;
+            toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
+            void runQuery({ recordHistory: true });
         });
     });
 
