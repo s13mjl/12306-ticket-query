@@ -10,6 +10,7 @@ import {
     exportTickets,
     fmtTime,
     getSeatColumns,
+    matchesClockRange,
     money,
     playBeep,
     priceMapOf,
@@ -41,6 +42,10 @@ const S = {
     filters: {
         flags: [],
         timeSlot: 'all',
+        startFrom: '',
+        startTo: '',
+        arriveFrom: '',
+        arriveTo: '',
         onlyAvailable: false,
         seat: 'all',
         keyword: '',
@@ -135,6 +140,8 @@ function getFilteredTickets() {
         }
         const hour = parseInt(String(ticket.start_time || '00:00').split(':')[0], 10) || 0;
         if (hour < slot.from || hour >= slot.to) return false;
+        if (!matchesClockRange(ticket.start_time, f.startFrom, f.startTo)) return false;
+        if (!matchesClockRange(ticket.arrive_time, f.arriveFrom, f.arriveTo)) return false;
         if (f.onlyAvailable && !(ticket.prices || []).some((p) => seatInfo(p.num).available)) return false;
         if (!matchesSeatFilter(ticket, f.seat)) return false;
         if (f.keyword) {
@@ -493,6 +500,16 @@ function updateFilterControls() {
     if (kw && document.activeElement !== kw) kw.value = S.filters.keyword;
     const sortSel = box.querySelector('[data-sort]');
     if (sortSel) sortSel.value = S.filters.sort;
+    const timeBindings = [
+        ['[data-start-from]', 'startFrom'],
+        ['[data-start-to]', 'startTo'],
+        ['[data-arrive-from]', 'arriveFrom'],
+        ['[data-arrive-to]', 'arriveTo'],
+    ];
+    for (const [selector, key] of timeBindings) {
+        const input = box.querySelector(selector);
+        if (input && document.activeElement !== input) input.value = S.filters[key] || '';
+    }
     box.querySelectorAll('[data-density]').forEach((btn) => {
         btn.classList.toggle('on', btn.dataset.density === (state.settings.density || 'compact'));
     });
@@ -510,6 +527,18 @@ function buildFilterBar() {
       <div class="fgroup">
         <span class="lbl">出发时段</span>
         ${TIME_SLOTS.map((s) => `<button type="button" class="tog" data-slot="${s.key}">${esc(s.label)}</button>`).join('')}
+      </div>
+      <div class="fgroup time-range-group" title="精确到 hh:mm，起止均包含边界；只填一端也可筛选；起始晚于结束按跨午夜处理（如 22:00–06:00）">
+        <span class="lbl">精确时段</span>
+        <span class="time-range-label">出发</span>
+        <input type="time" class="time-input" step="60" data-start-from aria-label="出发时间起">
+        <span class="time-sep">–</span>
+        <input type="time" class="time-input" step="60" data-start-to aria-label="出发时间止">
+        <span class="time-range-label" style="margin-left:4px">到达</span>
+        <input type="time" class="time-input" step="60" data-arrive-from aria-label="到达时间起">
+        <span class="time-sep">–</span>
+        <input type="time" class="time-input" step="60" data-arrive-to aria-label="到达时间止">
+        <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
       </div>
       <label class="toglabel"><input type="checkbox" data-only-available>只看有票</label>
       <select data-seat-filter title="按席别筛选">
@@ -553,6 +582,17 @@ function buildFilterBar() {
             renderStatus();
             return;
         }
+        const clearTimeBtn = e.target.closest('[data-clear-time]');
+        if (clearTimeBtn) {
+            S.filters.startFrom = '';
+            S.filters.startTo = '';
+            S.filters.arriveFrom = '';
+            S.filters.arriveTo = '';
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+            return;
+        }
         const densityBtn = e.target.closest('[data-density]');
         if (densityBtn) {
             const density = densityBtn.dataset.density === 'comfortable' ? 'comfortable' : 'compact';
@@ -562,6 +602,19 @@ function buildFilterBar() {
             renderTable();
         }
     });
+    const timeBindings = [
+        ['[data-start-from]', 'startFrom'],
+        ['[data-start-to]', 'startTo'],
+        ['[data-arrive-from]', 'arriveFrom'],
+        ['[data-arrive-to]', 'arriveTo'],
+    ];
+    for (const [selector, key] of timeBindings) {
+        bar.querySelector(selector).addEventListener('change', (e) => {
+            S.filters[key] = e.target.value || '';
+            renderTable();
+            renderStatus();
+        });
+    }
     bar.querySelector('[data-only-available]').addEventListener('change', (e) => {
         S.filters.onlyAvailable = e.target.checked;
         renderTable();

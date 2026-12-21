@@ -40,6 +40,34 @@ export function statusTextOfSeat(num) {
     return seatInfo(num).full;
 }
 
+export function parseHhmmToMinutes(value) {
+    if (!value) return null;
+    const m = /^(\d{1,2}):(\d{2})/.exec(String(value).trim());
+    if (!m) return null;
+    const hours = Number(m[1]);
+    const minutes = Number(m[2]);
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+    return hours * 60 + minutes;
+}
+
+/**
+ * 精确到分钟的时段匹配，起止均包含边界。
+ * 仅填起始：>= 起始；仅填结束：<= 结束；起始晚于结束按跨午夜区间处理。
+ */
+export function matchesClockRange(timeStr, fromStr, toStr) {
+    const from = parseHhmmToMinutes(fromStr);
+    const to = parseHhmmToMinutes(toStr);
+    if (from === null && to === null) return true;
+    const t = parseHhmmToMinutes(timeStr);
+    if (t === null) return false;
+    if (from !== null && to !== null) {
+        if (from <= to) return t >= from && t <= to;
+        return t >= from || t <= to;
+    }
+    if (from !== null) return t >= from;
+    return t <= to;
+}
+
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 export function weekdayCN(dateStr) {
