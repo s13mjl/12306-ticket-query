@@ -4,7 +4,9 @@ import { createStationField } from '../station-picker.js';
 import { enhanceTimeInputs } from '../time-picker.js';
 import { openRouteFavoritesMenu } from '../route-favorites.js';
 import {
+    addDaysStr,
     buildBuyUrl,
+    dayLabel,
     downloadExportFile,
     esc,
     exportInterline,
@@ -13,6 +15,7 @@ import {
     money,
     priceMapOf,
     seatInfo,
+    shortDateCN,
     toast,
 } from '../ui.js';
 
@@ -48,6 +51,7 @@ const I = {
         keywords: [],
         sort: 'startTime-asc',
     },
+    calendar: { signature: '', loading: false, days: [], meta: null, error: null },
 };
 
 const FLAG_DEFS = [
@@ -273,6 +277,96 @@ function renderTable() {
     </table>`;
 }
 
+function calendarRange(selected) {
+    const today = state.today;
+    const latest = addDaysStr(today, 14);
+    let start = addDaysStr(selected, -3);
+    if (start < today) start = today;
+    if (start > latest) start = addDaysStr(latest, -6);
+    if (start < today) start = today;
+    let end = addDaysStr(start, 6);
+    if (end > latest) end = latest;
+    return { start, end };
+}
+
+function renderCalendar() {
+    const box = I.els.calendar;
+    if (!box) return;
+    if (!I.meta) {
+        box.innerHTML = '';
+        return;
+    }
+    const range = calendarRange(I.date);
+    const sig = `${I.meta.from.code}|${I.meta.to.code}|${range.start}|${range.end}`;
+    const activeSig = I.calendar.signature === sig;
+    const days = activeSig ? I.calendar.days : [];
+    const loading = I.calendar.loading || !activeSig;
+    if (I.calendar.error && activeSig && !loading) {
+        box.innerHTML = `<div class="infobar warn"><span class="ico">!</span><div class="grow">7 日价格条加载失败：${esc(I.calendar.error)}</div></div>`;
+        return;
+    }
+    const byDate = new Map(days.map((d) => [d.date, d]));
+    const dates = [];
+    let cursor = range.start;
+    while (cursor <= range.end) {
+        dates.push(cursor);
+        cursor = addDaysStr(cursor, 1);
+    }
+    box.innerHTML = `<div class="daystrip">${dates
+        .map((date) => {
+            const day = byDate.get(date);
+            let price = '--';
+            let statusText = '查询中…';
+            let statusClass = '';
+            if (!loading && day) {
+                price = day.price ? money(day.price) : '--';
+                statusText = day.statusText || '';
+                if (day.status === 'available') statusClass = '';
+                else if (day.status === 'waitlist') statusClass = 'hou';
+                else if (day.status === 'error') statusClass = 'err';
+                else statusClass = 'none';
+            }
+            return `<div class="day ${date === I.date ? 'active' : ''} ${loading ? 'loading' : ''}" data-date="${date}" title="${esc(day?.error || day?.statusText || '')}">
+                <small>${shortDateCN(date)} ${esc(dayLabel(date, state.today))}</small>
+                <strong>${esc(price)}</strong>
+                <span class="${statusClass}">${esc(statusText)}</span>
+            </div>`;
+        })
+        .join('')}</div>`;
+}
+
+async function loadCalendar({ force = false } = {}) {
+    if (!I.meta) return;
+    const range = calendarRange(I.date);
+    const sig = `${I.meta.from.code}|${I.meta.to.code}|${range.start}|${range.end}`;
+    if (!force && I.calendar.signature === sig) {
+        if (I.calendar.days.length || I.calendar.loading) {
+            renderCalendar();
+            return;
+        }
+    }
+    I.calendar = { signature: sig, loading: true, days: [], meta: null, error: null };
+    renderCalendar();
+    try {
+        const data = await api('/api/price-calendar', {
+            method: 'POST',
+            body: {
+                from: I.meta.from.code,
+                to: I.meta.to.code,
+                startDate: range.start,
+                endDate: range.end,
+            },
+        });
+        if (I.calendar.signature !== sig) return;
+        I.calendar = { signature: sig, loading: false, days: data.days || [], meta: data, error: null };
+        renderCalendar();
+    } catch (error) {
+        if (I.calendar.signature !== sig) return;
+        I.calendar = { signature: sig, loading: false, days: [], meta: null, error: error.message };
+        renderCalendar();
+    }
+}
+
 function renderStatus() {
     const el = I.els.status;
     if (!el) return;
@@ -467,11 +561,13 @@ async function runQuery({ recordHistory = true } = {}) {
         }
         renderTable();
         renderStatus();
+        void loadCalendar({ force: false });
     } catch (error) {
         I.loading = false;
         I.results = null;
         I.meta = null;
         I.error = error.message;
+        renderCalendar();
         renderTable();
         renderStatus();
     }
@@ -768,6 +864,19 @@ export function render(container, context) {
     });
     enhanceTimeInputs(filterbar);
 
+    const calendar = document.createElement('div');
+    rootEl.appendChild(calendar);
+    I.els.calendar = calendar;
+    calendar.addEventListener('click', (e) => {
+        const dayEl = e.target.closest('.day');
+        if (!dayEl || dayEl.classList.contains('loading')) return;
+        const date = dayEl.dataset.date;
+        if (!date) return;
+        I.date = date;
+        if (I.dateInput) I.dateInput.value = date;
+        void runQuery({ recordHistory: true });
+    });
+
     const tableWrap = document.createElement('div');
     tableWrap.className = 'tablebox';
     rootEl.appendChild(tableWrap);
@@ -801,8 +910,10 @@ export function render(container, context) {
     });
 
     updateFilterControls();
+    renderCalendar();
     renderTable();
     renderStatus();
+    if (I.results && !params) void loadCalendar({ force: false });
     if (params) {
         void runQuery({ recordHistory: true });
     }
