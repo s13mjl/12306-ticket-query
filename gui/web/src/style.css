@@ -180,7 +180,7 @@ table.grid tbody tr:last-child td{border-bottom:0}
 .station{color:var(--muted);font-size:12px}
 .dur{font-variant-numeric:tabular-nums;font-weight:600}
 .dur small{display:block;font-weight:400;color:var(--muted);font-size:11px}
-.seat{display:flex;align-items:center;gap:5px;justify-content:space-between;min-width:82px}
+.seat{display:inline-flex;align-items:center;gap:5px;justify-content:flex-start;min-width:0}
 .seat .price{font-variant-numeric:tabular-nums;color:var(--text)}
 .st{font-size:11px;padding:1px 5px;border-radius:4px;font-weight:600;line-height:1.4;display:inline-block;min-width:26px;text-align:center}
 .st.ok{background:var(--green-bg);color:var(--green)}
