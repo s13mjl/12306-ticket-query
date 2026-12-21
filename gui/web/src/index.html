@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>12306 查票</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231f6feb'/%3E%3Ctext x='32' y='44' font-size='36' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E铁%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="dot">铁</span>12306 查票</div>
+  <nav class="tabs" id="main-tabs">
+    <button data-tab="direct" class="active">直达余票</button>
+    <button data-tab="interline">中转查询</button>
+    <button data-tab="stops">车次经停</button>
+    <button data-tab="compare">多日比价</button>
+    <button data-tab="monitor">自动监控<span class="nav-badge" id="monitor-badge" hidden></span></button>
+    <button data-tab="favorites">收藏历史</button>
+  </nav>
+  <div class="top-right">
+    <span class="conn-status" id="conn-status"><i class="ok"></i>本地服务</span>
+    <button id="theme-toggle" title="切换深色 / 浅色">深色模式</button>
+    <button id="settings-btn">设置</button>
+  </div>
+</header>
+<div id="banner-root" class="toast-stack"></div>
+<main class="page" id="view"></main>
+<div id="modal-root"></div>
+<script>
+window.__APP_TOKEN__ = "__INJECT_TOKEN__";
+window.__APP_VERSION__ = "__INJECT_VERSION__";
+</script>
+<script src="/app.js"></script>
+</body>
+</html>

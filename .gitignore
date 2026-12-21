@@ -136,3 +136,9 @@ dist
 .pnp.*
 
 .vscode/
+
+# GUI build artifacts
+gui/node_modules/
+gui/build-output/
+gui/server/src/assets.generated.ts
+gui/shell/target/

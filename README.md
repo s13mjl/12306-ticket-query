@@ -1,70 +1,45 @@
-# <div align="center">12306-mcp</div>
+# 12306-mcp
 
-<div align="center">
-
-[![](https://img.shields.io/badge/Joooook-blue.svg?logo=github&lable=python&labelColor=497568&color=497568&style=flat-square)](https://github.com/Joooook)
-[![](https://img.shields.io/badge/Joooook-blue.svg?logo=bilibili&logoColor=white&lable=python&labelColor=af7a82&color=af7a82&style=flat-square)](https://space.bilibili.com/3546386788255839)
 ![](https://img.shields.io/badge/typescript-blue.svg?logo=typescript&lable=typescript&logoColor=white&labelColor=192c3b&color=192c3b&style=flat-square)
 ![](https://img.shields.io/github/stars/Joooook/12306-mcp?logo=reverbnation&lable=python&logoColor=white&labelColor=ffc773&color=ffc773&style=flat-square)
 ![](https://img.shields.io/github/last-commit/Joooook/12306-mcp.svg?style=flat-square)
 ![](https://img.shields.io/github/license/Joooook/12306-mcp.svg?style=flat-square&color=000000)
-</div>
 
 A 12306 ticket search server based on the Model Context Protocol (MCP). The server provides a simple API interface that allows users to search for 12306 tickets.
 
 基于 Model Context Protocol (MCP) 的12306购票搜索服务器。提供了简单的API接口，允许大模型利用接口搜索12306购票信息。
 
-**如需Skill -> https://github.com/Joooook/12306-skill**
+## Features
 
-## <div align="center">🍬Sponsor‌</div>
-[![12306-mcp × Infistar 无限星河AI](https://files.seeusercontent.com/2026/12/17/o3xY/12306-mcp-README-2_1.png)](https://www.infistar.cc/register?aff=SAV3MB3Z&ref_source=link)
-12306-mcp × Infistar 无限星河AI｜Claude、GPT、Gemini、Grok、DeepSeek 等全家桶，一个 Key，官方价的零头
-- 💥 低至官方 0.1 折，省 99%：同样的模型，只花官方价的零头
-- ✅ 官方渠道，100% 官方纯血模型：不降智、不掺水，每个模型都能验真
-- ⚡ 上千线路安全冗余自动切换：一条线出问题马上换下一条，不再总是报错
-- 🧩 200+ 个模型、16 个品牌：文本、图片、视频一个 Key 全搞定
-- 🏆 100+ 顶级开源项目都在推荐，最高 10 万+ star
-- 🎯 接入 Claude、GPT、DeepSeek 等模型跑 12306 查票与行程规划，日常高频调用更省心
-- 🎁 12306-mcp用户专属：通过[专属链接](https://www.infistar.cc/register?aff=SAV3MB3Z&ref_source=link)注册直接送 ¥5
+| 功能描述                 | 状态      |
+|----------------------|---------|
+| 查询12306购票信息          | ✅ 已完成   |
+| 过滤列车信息               | ✅ 已完成   |
+| 过站查询                 | ✅ 已完成   |
+| 中转查询                 | ✅ 已完成   |
+| 其余接口，欢迎提feature      | 🚧 计划内  |
 
-## <div align="center">🚩Features</div>
-<div align="center"> 
+<img src="https://s2.loli.net/2025/04/15/UjbrG5esaSEmJxN.jpg" width=800px/>
+<img src="https://s2.loli.net/2025/04/15/rm1j8zX7sqiyafP.jpg" width=800px/>
 
-| 功能描述                         | 状态     |
-|------------------------------|--------|
-| 查询12306购票信息              | ✅ 已完成  |
-| 过滤列车信息                   | ✅ 已完成  |
-| 过站查询                      | ✅ 已完成 |
-| 中转查询                      | ✅ 已完成 |
-| 其余接口，欢迎提feature         | 🚧 计划内 |
+## Installation
 
-</div>
-<div align="center"> 
-  <img src="https://s2.loli.net/2025/04/15/UjbrG5esaSEmJxN.jpg" width=800px/>
-</div>
-<div align="center"> 
-  <img src="https://s2.loli.net/2025/04/15/rm1j8zX7sqiyafP.jpg" width=800px/>
-</div>
-
-## <div align="center">⚙️Installation</div>
-
-~~~bash
+```bash
 git clone https://github.com/Joooook/12306-mcp.git
 npm i
-~~~
+```
 
-
-## <div align="center">▶️Quick Start</div>
+## Quick Start
 
 ### CLI-stdio
-~~~bash
+```bash
 npx -y 12306-mcp
-~~~
+```
 
 ### CLI-http
-~~~bash
+```bash
 npx -y 12306-mcp --port [端口号]
-~~~
+```
 
 指定 `--host` 或 `--port` 可启动 HTTP 服务。端口依次取自 `--port`、环境变量 `PORT` 和默认值 `8080`。仅设置 `PORT` 时仍使用 stdio。
 
@@ -76,11 +51,11 @@ Origin，本地访问无需额外配置白名单。
 使用 `--host 0.0.0.0` 只表示监听所有网络接口，不会自动允许远程 Host。
 通过 `--allowed-host` 添加服务收到的 Host 主机名或 IP 地址。浏览器请求携带 Origin 时，通过 `--allowed-origin` 添加网页来源的主机名。两项都省略协议和端口。
 
-~~~bash
+```bash
 npx -y 12306-mcp --host 0.0.0.0 --port 8080 \
   --allowed-host 10.8.5.154 mcp.example.com \
   --allowed-origin client.example.com
-~~~
+```
 
 `--allowed-origin` 仅用于校验请求来源。浏览器跨域调用还需由反向代理处理 CORS 预检（`OPTIONS`），并为允许的来源设置跨域响应头。普通 MCP 客户端通常只需配置 `--allowed-host`。
 
@@ -89,9 +64,9 @@ npx -y 12306-mcp --host 0.0.0.0 --port 8080 \
 The server requires Node.js 20 or newer. The `npm run debug` command runs
 MCP Inspector 2.0.0 through `npx`, which requires Node.js 22.19.0 or newer.
 
-### MCP sever configuration
+### MCP server configuration
 
-~~~json
+```json
 {
     "mcpServers": {
         "12306-mcp": {
@@ -103,50 +78,29 @@ MCP Inspector 2.0.0 through `npx`, which requires Node.js 22.19.0 or newer.
         }
     }
 }
-
-~~~
+```
 
 ### Docker-stdio
-~~~bash
+```bash
 docker build . -t 12306-mcp
 docker run --rm -it 12306-mcp npx 12306-mcp
-~~~
+```
 
 ### Docker-http
-~~~bash
+```bash
 docker build . -t 12306-mcp
 docker run -p 127.0.0.1:[your_port]:8080 -d 12306-mcp npx 12306-mcp --host 0.0.0.0 --port 8080
-~~~
+```
 
-
-
-## <div align="center">📚Documentation</div>
+## Documentation
 
 - [服务原理详解](./docs/principle.md)  12306-MCP服务的工作原理
 - [架构图](./docs/architecture.md)  12306-MCP服务的架构图
-   ![12306-MCP 服务架构图](./docs/architecture.png)
+  ![12306-MCP 服务架构图](./docs/architecture.png)
 
-## <div align="center">👉️Reference</div>
+## Reference
 - [modelcontextprotocol/modelcontextprotocol](https://github.com/modelcontextprotocol/modelcontextprotocol)
 - [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk)
 
-## <div align="center">💭Murmurs</div>
+## 说明
 本项目仅用于学习，欢迎催更。
-
-## <div align="center">🎫Badges</div>
-<div align="center"> 
-<a href="https://glama.ai/mcp/servers/@Joooook/12306-mcp">
-  <img width="380" height="200" src="https://glama.ai/mcp/servers/@Joooook/12306-mcp/badge" alt="12306-mcp MCP server" />
-</a>
-
-[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/joooook-12306-mcp-badge.png)](https://mseep.ai/app/joooook-12306-mcp)
-
-</div>
-
-## <div align="center">☕️Donate</div>
-请我喝杯奶茶吧。
-<div align="center"> 
-<a href="https://afdian.com/item/2a0e0cdcadf911ef9f725254001e7c00">
-  <img src="https://s2.loli.net/2024/11/29/1JBxzphs7V6WcK9.jpg" width="500px">
-</a>
-</div>

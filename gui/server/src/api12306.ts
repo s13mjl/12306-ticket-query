@@ -1,0 +1,1013 @@
+import type {
+    InterlineInfo,
+    Price,
+    RouteStationInfo,
+    StationSummary,
+    TicketInfo,
+} from './types.js';
+import { resolveStation, toSummary } from './stations.js';
+
+const UA =
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
+const API_BASE = 'https://kyfw.12306.cn';
+const SEARCH_API_BASE = 'https://search.12306.cn';
+const LCQUERY_INIT_URL = 'https://kyfw.12306.cn/otn/lcQuery/init';
+const TICKETS_QUERY_INIT_URL = 'https://kyfw.12306.cn/otn/leftTicket/init';
+
+const SEAT_TYPES: Record<string, { name: string; short: string }> = {
+    '9': { name: '商务座', short: 'swz' },
+    P: { name: '特等座', short: 'tz' },
+    M: { name: '一等座', short: 'zy' },
+    D: { name: '优选一等座', short: 'zy' },
+    O: { name: '二等座', short: 'ze' },
+    S: { name: '二等包座', short: 'ze' },
+    '6': { name: '高级软卧', short: 'gr' },
+    A: { name: '高级动卧', short: 'gr' },
+    '4': { name: '软卧', short: 'rw' },
+    I: { name: '一等卧', short: 'rw' },
+    F: { name: '动卧', short: 'rw' },
+    '3': { name: '硬卧', short: 'yw' },
+    J: { name: '二等卧', short: 'yw' },
+    '2': { name: '软座', short: 'rz' },
+    '1': { name: '硬座', short: 'yz' },
+    W: { name: '无座', short: 'wz' },
+    WZ: { name: '无座', short: 'wz' },
+    H: { name: '其他', short: 'qt' },
+};
+
+const DW_FLAGS = [
+    '智能动车组',
+    '复兴号',
+    '静音车厢',
+    '温馨动卧',
+    '动感号',
+    '支持选铺',
+    '老年优惠',
+];
+
+const TRAIN_FILTERS: Record<
+    string,
+    (ticketInfo: TicketInfo | InterlineInfo) => boolean
+> = {
+    G: (t) =>
+        t.start_train_code.startsWith('G') || t.start_train_code.startsWith('C'),
+    D: (t) => t.start_train_code.startsWith('D'),
+    Z: (t) => t.start_train_code.startsWith('Z'),
+    T: (t) => t.start_train_code.startsWith('T'),
+    K: (t) => t.start_train_code.startsWith('K'),
+    O: (t) =>
+        TRAIN_FILTERS.G(t) ||
+        TRAIN_FILTERS.D(t) ||
+        TRAIN_FILTERS.Z(t) ||
+        TRAIN_FILTERS.T(t) ||
+        TRAIN_FILTERS.K(t)
+            ? false
+            : true,
+    F: (t) => {
+        if ('dw_flag' in t) return t.dw_flag.includes('复兴号');
+        const first = t.ticketList[0];
+        return first ? first.dw_flag.includes('复兴号') : false;
+    },
+    S: (t) => {
+        if ('dw_flag' in t) return t.dw_flag.includes('智能动车组');
+        const first = t.ticketList[0];
+        return first ? first.dw_flag.includes('智能动车组') : false;
+    },
+};
+
+export type TicketStatusKind = 'available' | 'waitlist' | 'none';
+
+export function ticketStatusKind(num: string | undefined | null): TicketStatusKind {
+    const value = String(num ?? '');
+    if (/^\d+$/.test(value)) {
+        return parseInt(value, 10) > 0 ? 'available' : 'none';
+    }
+    if (value === '有' || value === '充足') return 'available';
+    if (value === '候补') return 'waitlist';
+    return 'none';
+}
+
+export function formatTicketStatus(num: string | undefined | null): string {
+    const value = String(num ?? '');
+    if (/^\d+$/.test(value)) {
+        const count = parseInt(value, 10);
+        if (count === 0) return '无票';
+        return `余${count}张`;
+    }
+    switch (value) {
+        case '有':
+        case '充足':
+            return '有票';
+        case '无':
+        case '--':
+        case '':
+            return '无票';
+        case '候补':
+            return '候补';
+        default:
+            return `${value}票`;
+    }
+}
+
+export function getTodayShanghai(): string {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+    }).format(new Date());
+}
+
+function isValidDateStr(date: string): boolean {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+    const ms = Date.parse(date + 'T00:00:00Z');
+    if (Number.isNaN(ms)) return false;
+    return new Date(ms).toISOString().slice(0, 10) === date;
+}
+
+function addDays(date: string, days: number): string {
+    const d = new Date(date + 'T00:00:00Z');
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+}
+
+function sleep(ms: number) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseCookies(cookies: string[]): Record<string, string> {
+    const record: Record<string, string> = {};
+    for (const cookie of cookies) {
+        const keyValuePart = cookie.split(';')[0];
+        const eq = keyValuePart.indexOf('=');
+        if (eq <= 0) continue;
+        const key = keyValuePart.slice(0, eq).trim();
+        const value = keyValuePart.slice(eq + 1).trim();
+        if (key && value) record[key] = value;
+    }
+    return record;
+}
+
+function formatCookies(cookies: Record<string, string>): string {
+    return Object.entries(cookies)
+        .map(([key, value]) => `${key}=${value}`)
+        .join('; ');
+}
+
+async function fetchText(
+    url: string,
+    params?: URLSearchParams,
+    headers: Record<string, string> = {}
+): Promise<string> {
+    const fullUrl = params && params.toString() ? `${url}?${params.toString()}` : url;
+    let response: Response;
+    try {
+        response = await fetch(fullUrl, {
+            headers: { 'User-Agent': UA, ...headers },
+            signal: AbortSignal.timeout(15000),
+        });
+    } catch (error) {
+        throw new Error(
+            `请求 12306 失败（${error instanceof Error ? error.message : '网络错误'}）`
+        );
+    }
+    if (!response.ok) {
+        throw new Error(`12306 请求失败（HTTP ${response.status}）`);
+    }
+    return response.text();
+}
+
+async function fetchJson<T>(
+    url: string,
+    params?: URLSearchParams,
+    headers: Record<string, string> = {}
+): Promise<T> {
+    const text = await fetchText(url, params, headers);
+    try {
+        return JSON.parse(text) as T;
+    } catch {
+        if (text.includes('网络可能存在问题')) {
+            throw new Error('12306 接口繁忙，请稍后再试');
+        }
+        throw new Error('12306 返回数据格式异常');
+    }
+}
+
+let cookieCache: { cookies: Record<string, string>; expiresAt: number } | null = null;
+
+async function getCookies(force = false): Promise<Record<string, string>> {
+    if (!force && cookieCache && Date.now() < cookieCache.expiresAt) {
+        return cookieCache.cookies;
+    }
+    const response = await fetch(TICKETS_QUERY_INIT_URL, {
+        headers: { 'User-Agent': UA },
+        signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) {
+        throw new Error(`获取 12306 会话失败（HTTP ${response.status}）`);
+    }
+    const setCookieHeaders =
+        typeof response.headers.getSetCookie === 'function'
+            ? response.headers.getSetCookie()
+            : [];
+    const cookies = parseCookies(setCookieHeaders);
+    if (Object.keys(cookies).length === 0) {
+        throw new Error('获取 12306 会话失败，请检查网络');
+    }
+    cookieCache = { cookies, expiresAt: Date.now() + 4 * 60 * 1000 };
+    return cookies;
+}
+
+let ticketPathCache: { value: string; expiresAt: number } | null = null;
+let lcPathCache: { value: string; expiresAt: number } | null = null;
+
+async function getTicketQueryPath(): Promise<string> {
+    if (ticketPathCache && Date.now() < ticketPathCache.expiresAt) {
+        return ticketPathCache.value;
+    }
+    const html = await fetchText(TICKETS_QUERY_INIT_URL);
+    const match = html.match(/ var CLeftTicketUrl = '(.+?)'/);
+    if (!match) throw new Error('获取 12306 余票查询地址失败');
+    ticketPathCache = { value: match[1], expiresAt: Date.now() + 30 * 60 * 1000 };
+    return match[1];
+}
+
+async function getLCQueryPath(): Promise<string> {
+    if (lcPathCache && Date.now() < lcPathCache.expiresAt) {
+        return lcPathCache.value;
+    }
+    const html = await fetchText(LCQUERY_INIT_URL, undefined, {
+        'Accept-Language':
+            'zh-CN,zh;q=0.9,zh-TW;q=0.8,zh-HK;q=0.7,en-US;q=0.6,en;q=0.5',
+    });
+    const match = html.match(/ var lc_search_url = '(.+?)'/);
+    if (!match) throw new Error('获取 12306 中转查询地址失败');
+    lcPathCache = { value: match[1], expiresAt: Date.now() + 30 * 60 * 1000 };
+    return match[1];
+}
+
+const TICKET_DATA_KEYS = [
+    'secret_Sstr',
+    'button_text_info',
+    'train_no',
+    'station_train_code',
+    'start_station_telecode',
+    'end_station_telecode',
+    'from_station_telecode',
+    'to_station_telecode',
+    'start_time',
+    'arrive_time',
+    'lishi',
+    'canWebBuy',
+    'yp_info',
+    'start_train_date',
+    'train_seat_feature',
+    'location_code',
+    'from_station_no',
+    'to_station_no',
+    'is_support_card',
+    'controlled_train_flag',
+    'gg_num',
+    'gr_num',
+    'qt_num',
+    'rw_num',
+    'rz_num',
+    'tz_num',
+    'wz_num',
+    'yb_num',
+    'yw_num',
+    'yz_num',
+    'ze_num',
+    'zy_num',
+    'swz_num',
+    'srrb_num',
+    'yp_ex',
+    'seat_types',
+    'exchange_train_flag',
+    'houbu_train_flag',
+    'houbu_seat_limit',
+    'yp_info_new',
+    '40',
+    '41',
+    '42',
+    '43',
+    '44',
+    '45',
+    'dw_flag',
+    '47',
+    'stopcheckTime',
+    'country_flag',
+    'local_arrive_time',
+    'local_start_time',
+    '52',
+    'bed_level_info',
+    'seat_discount_info',
+    'sale_time',
+    '56',
+] as const;
+
+type TicketDataRaw = Record<string, string>;
+
+function parseTicketsData(rawData: string[]): TicketDataRaw[] {
+    const result: TicketDataRaw[] = [];
+    for (const item of rawData) {
+        const values = item.split('|');
+        const entry: TicketDataRaw = {};
+        TICKET_DATA_KEYS.forEach((key, index) => {
+            entry[key] = values[index];
+        });
+        result.push(entry);
+    }
+    return result;
+}
+
+function extractLishi(allLishi: string): string {
+    const match = allLishi.match(/(?:(\d+)小时)?(\d+?)分钟/);
+    if (!match) throw new Error('历时格式解析失败');
+    if (!match[1]) return `00:${String(match[2]).padStart(2, '0')}`;
+    return `${match[1].padStart(2, '0')}:${String(match[2]).padStart(2, '0')}`;
+}
+
+function extractPrices(
+    ypInfo: string,
+    seatDiscountInfo: string,
+    ticketData: Record<string, any>
+): Price[] {
+    const PRICE_STR_LENGTH = 10;
+    const DISCOUNT_STR_LENGTH = 5;
+    const prices: Price[] = [];
+    const discounts: Record<string, number> = {};
+    const discountStr = seatDiscountInfo || '';
+    for (let i = 0; i < discountStr.length / DISCOUNT_STR_LENGTH; i++) {
+        const part = discountStr.slice(
+            i * DISCOUNT_STR_LENGTH,
+            (i + 1) * DISCOUNT_STR_LENGTH
+        );
+        const value = parseInt(part.slice(1), 10);
+        if (!Number.isNaN(value)) discounts[part[0]] = value;
+    }
+    const yp = ypInfo || '';
+    for (let i = 0; i < yp.length / PRICE_STR_LENGTH; i++) {
+        const priceStr = yp.slice(i * PRICE_STR_LENGTH, (i + 1) * PRICE_STR_LENGTH);
+        if (priceStr.length < PRICE_STR_LENGTH) break;
+        let seatTypeCode: string;
+        if (parseInt(priceStr.slice(6, 10), 10) >= 3000) {
+            seatTypeCode = 'W';
+        } else if (!Object.keys(SEAT_TYPES).includes(priceStr[0])) {
+            seatTypeCode = 'H';
+        } else {
+            seatTypeCode = priceStr[0];
+        }
+        const seatType = SEAT_TYPES[seatTypeCode];
+        if (!seatType) continue;
+        const price = parseInt(priceStr.slice(1, 6), 10) / 10;
+        const discount = seatTypeCode in discounts ? discounts[seatTypeCode] : null;
+        const num =
+            ticketData[`${seatType.short}_num` as string] ?? '';
+        prices.push({
+            seat_name: seatType.name,
+            short: seatType.short,
+            seat_type_code: seatTypeCode,
+            num: String(num ?? ''),
+            price: Number.isNaN(price) ? 0 : price,
+            discount,
+        });
+    }
+    return prices;
+}
+
+function extractDWFlags(dwFlagStr: string): string[] {
+    const list = (dwFlagStr || '').split('#');
+    const result: string[] = [];
+    if (list[0] === '5') result.push(DW_FLAGS[0]);
+    if (list.length > 1 && list[1] === '1') result.push(DW_FLAGS[1]);
+    if (list.length > 2) {
+        if (list[2].startsWith('Q')) result.push(DW_FLAGS[2]);
+        else if (list[2].startsWith('R')) result.push(DW_FLAGS[3]);
+    }
+    if (list.length > 5 && list[5] === 'D') result.push(DW_FLAGS[4]);
+    if (list.length > 6 && list[6] !== 'z') result.push(DW_FLAGS[5]);
+    if (list.length > 7 && list[7] !== 'z') result.push(DW_FLAGS[6]);
+    return result;
+}
+
+function cleanStationName(name: string | undefined | null): string {
+    return String(name ?? '').replace(/\s+/g, '');
+}
+
+function computeDates(
+    startTrainDate: string | undefined,
+    startTime: string,
+    lishi: string,
+    fallbackDate: string
+): { start_date: string; arrive_date: string } {
+    let baseDate = fallbackDate;
+    const m = /^(\d{4})(\d{2})(\d{2})$/.exec(startTrainDate || '');
+    if (m) {
+        const candidate = `${m[1]}-${m[2]}-${m[3]}`;
+        if (isValidDateStr(candidate)) baseDate = candidate;
+    }
+    const [sh, sm] = (startTime || '00:00').split(':').map((x) => parseInt(x, 10) || 0);
+    const [lh, lm] = (lishi || '00:00').split(':').map((x) => parseInt(x, 10) || 0);
+    const arrive = new Date(baseDate + 'T00:00:00Z');
+    arrive.setUTCMinutes(arrive.getUTCMinutes() + sh * 60 + sm + lh * 60 + lm);
+    return { start_date: baseDate, arrive_date: arrive.toISOString().slice(0, 10) };
+}
+
+function parseTicketsInfo(
+    ticketsData: TicketDataRaw[],
+    map: Record<string, string>,
+    fallbackDate: string,
+    fallbackFrom?: string,
+    fallbackTo?: string
+): TicketInfo[] {
+    const result: TicketInfo[] = [];
+    for (const ticket of ticketsData) {
+        const prices = extractPrices(
+            ticket.yp_info_new || ticket.yp_info,
+            ticket.seat_discount_info,
+            ticket
+        );
+        const dw_flag = extractDWFlags(ticket.dw_flag);
+        const { start_date, arrive_date } = computeDates(
+            ticket.start_train_date,
+            ticket.start_time,
+            ticket.lishi,
+            fallbackDate
+        );
+        const fromName =
+            cleanStationName(map[ticket.from_station_telecode]) ||
+            fallbackFrom ||
+            '';
+        const toName =
+            cleanStationName(map[ticket.to_station_telecode]) || fallbackTo || '';
+        result.push({
+            train_no: ticket.train_no,
+            start_train_code: ticket.station_train_code,
+            start_date,
+            arrive_date,
+            start_time: ticket.start_time,
+            arrive_time: ticket.arrive_time,
+            lishi: ticket.lishi,
+            from_station: fromName,
+            to_station: toName,
+            from_station_telecode: ticket.from_station_telecode,
+            to_station_telecode: ticket.to_station_telecode,
+            prices,
+            dw_flag,
+        });
+    }
+    return result;
+}
+
+export function filterTicketsInfo<T extends TicketInfo | InterlineInfo>(
+    ticketsInfo: T[],
+    trainFilterFlags = '',
+    earliestStartTime = 0,
+    latestStartTime = 24,
+    sortFlag = '',
+    sortReverse = false,
+    limitedNum = 0
+): T[] {
+    let result: T[];
+    if (!trainFilterFlags) {
+        result = ticketsInfo;
+    } else {
+        result = [];
+        for (const ticketInfo of ticketsInfo) {
+            for (const filter of trainFilterFlags) {
+                const fn = TRAIN_FILTERS[filter];
+                if (fn && fn(ticketInfo)) {
+                    result.push(ticketInfo);
+                    break;
+                }
+            }
+        }
+    }
+    result = result.filter((ticketInfo) => {
+        const hour = parseInt((ticketInfo.start_time || '00:00').split(':')[0], 10);
+        return hour >= earliestStartTime && hour < latestStartTime;
+    });
+    const comparators: Record<
+        string,
+        (a: TicketInfo | InterlineInfo, b: TicketInfo | InterlineInfo) => number
+    > = {
+        startTime: (a, b) => {
+            const da = `${a.start_date} ${a.start_time}`;
+            const db = `${b.start_date} ${b.start_time}`;
+            return da.localeCompare(db);
+        },
+        arriveTime: (a, b) => {
+            const da = `${a.arrive_date} ${a.arrive_time}`;
+            const db = `${b.arrive_date} ${b.arrive_time}`;
+            return da.localeCompare(db);
+        },
+        duration: (a, b) => (a.lishi || '').localeCompare(b.lishi || ''),
+    };
+    if (comparators[sortFlag]) {
+        result.sort(comparators[sortFlag]);
+        if (sortReverse) result.reverse();
+    }
+    if (limitedNum && limitedNum > 0) return result.slice(0, limitedNum);
+    return result;
+}
+
+type LeftTicketsQueryResponse = {
+    status?: boolean;
+    messages?: string;
+    data?: {
+        result?: string[];
+        map?: Record<string, string>;
+        msg?: string;
+        [key: string]: any;
+    };
+};
+
+async function queryTicketsRaw(
+    date: string,
+    fromCode: string,
+    toCode: string,
+    fromName?: string,
+    toName?: string
+): Promise<TicketInfo[]> {
+    const queryPath = await getTicketQueryPath();
+    const cookies = await getCookies();
+    const params = new URLSearchParams({
+        'leftTicketDTO.train_date': date,
+        'leftTicketDTO.from_station': fromCode,
+        'leftTicketDTO.to_station': toCode,
+        purpose_codes: 'ADULT',
+    });
+    const queryUrl = `${API_BASE}/otn/${queryPath}`;
+    const response = await fetchJson<LeftTicketsQueryResponse>(queryUrl, params, {
+        Cookie: formatCookies(cookies),
+    });
+    const result = response?.data?.result;
+    if (!Array.isArray(result)) {
+        const msg =
+            response?.data?.msg ||
+            response?.messages ||
+            (typeof response?.data === 'string' ? response.data : '');
+        throw new Error(`获取余票数据失败${msg ? '：' + msg : ''}`);
+    }
+    const ticketsData = parseTicketsData(result);
+    return parseTicketsInfo(
+        ticketsData,
+        response.data?.map || {},
+        date,
+        fromName,
+        toName
+    );
+}
+
+export type TicketsQueryInput = {
+    date: string;
+    from: string;
+    to: string;
+    trainFilterFlags?: string;
+    earliestStartTime?: number;
+    latestStartTime?: number;
+    sortFlag?: string;
+    sortReverse?: boolean;
+    limitedNum?: number;
+};
+
+export async function queryTickets(q: TicketsQueryInput) {
+    const date = String(q.date || '').trim();
+    if (!isValidDateStr(date)) throw new Error('日期格式应为 yyyy-MM-dd');
+    if (date < getTodayShanghai()) throw new Error('查询日期不能早于今天');
+    const fromStation = resolveStation(q.from);
+    if (!fromStation) throw new Error(`未找到出发站：${q.from}`);
+    const toStation = resolveStation(q.to);
+    if (!toStation) throw new Error(`未找到到达站：${q.to}`);
+    const tickets = await queryTicketsRaw(
+        date,
+        fromStation.station_code,
+        toStation.station_code,
+        cleanStationName(fromStation.station_name),
+        cleanStationName(toStation.station_name)
+    );
+    const flags = String(q.trainFilterFlags || '');
+    if (flags && !/^[GDZTKOFS]*$/.test(flags)) throw new Error('车次筛选参数无效');
+    const filtered = filterTicketsInfo<TicketInfo>(
+        tickets,
+        flags,
+        q.earliestStartTime ?? 0,
+        q.latestStartTime ?? 24,
+        q.sortFlag || '',
+        Boolean(q.sortReverse),
+        q.limitedNum ?? 0
+    );
+    return {
+        date,
+        from: toSummary(fromStation),
+        to: toSummary(toStation),
+        tickets: filtered,
+        totalBeforeFilter: tickets.length,
+    };
+}
+
+type InterlineQueryResponse = {
+    status?: boolean;
+    errorMsg?: string;
+    data?:
+        | string
+        | {
+              result_index?: number;
+              can_query?: string;
+              middleList?: any[];
+              [key: string]: any;
+          };
+};
+
+function parseInterlineTicketInfo(
+    raw: any,
+    fallbackDate: string
+): TicketInfo {
+    const prices = extractPrices(raw.yp_info, raw.seat_discount_info, raw);
+    const lishi = raw.lishi || '00:00';
+    const { start_date, arrive_date } = computeDates(
+        raw.start_train_date || fallbackDate.replaceAll('-', ''),
+        raw.start_time,
+        lishi,
+        fallbackDate
+    );
+    return {
+        train_no: raw.train_no,
+        start_train_code: raw.station_train_code,
+        start_date,
+        arrive_date,
+        start_time: raw.start_time,
+        arrive_time: raw.arrive_time,
+        lishi,
+        from_station: raw.from_station_name,
+        to_station: raw.to_station_name,
+        from_station_telecode: raw.from_station_telecode,
+        to_station_telecode: raw.to_station_telecode,
+        prices,
+        dw_flag: extractDWFlags(raw.dw_flag),
+    };
+}
+
+function parseInterlinesInfo(interlineData: any[], fallbackDate: string): InterlineInfo[] {
+    const result: InterlineInfo[] = [];
+    for (const ticket of interlineData) {
+        const fullList: any[] = Array.isArray(ticket.fullList) ? ticket.fullList : [];
+        const ticketList = fullList.map((item) =>
+            parseInterlineTicketInfo(item, ticket.train_date || fallbackDate)
+        );
+        if (ticketList.length === 0) continue;
+        let lishi = '00:00';
+        try {
+            lishi = extractLishi(ticket.all_lishi || '');
+        } catch {
+            lishi = ticket.all_lishi || '00:00';
+        }
+        result.push({
+            lishi,
+            start_time: ticket.start_time,
+            start_date: ticket.train_date || fallbackDate,
+            middle_date: ticket.middle_date,
+            arrive_date: ticket.arrive_date,
+            arrive_time: ticket.arrive_time,
+            from_station_code: ticket.from_station_code,
+            from_station_name: ticket.from_station_name,
+            middle_station_code: ticket.middle_station_code,
+            middle_station_name: ticket.middle_station_name,
+            end_station_code: ticket.end_station_code,
+            end_station_name: ticket.end_station_name,
+            start_train_code: ticketList[0].start_train_code,
+            first_train_no: ticket.first_train_no,
+            second_train_no: ticket.second_train_no,
+            train_count: ticket.train_count ?? ticketList.length,
+            ticketList,
+            same_station: ticket.same_station === '0',
+            same_train: ticket.same_train === 'Y',
+            wait_time: ticket.wait_time || '',
+        });
+    }
+    return result;
+}
+
+export type InterlineQueryInput = {
+    date: string;
+    from: string;
+    to: string;
+    middleStation?: string;
+    showWZ?: boolean;
+    trainFilterFlags?: string;
+    earliestStartTime?: number;
+    latestStartTime?: number;
+    sortFlag?: string;
+    sortReverse?: boolean;
+    limitedNum?: number;
+};
+
+export async function queryInterline(q: InterlineQueryInput) {
+    const date = String(q.date || '').trim();
+    if (!isValidDateStr(date)) throw new Error('日期格式应为 yyyy-MM-dd');
+    if (date < getTodayShanghai()) throw new Error('查询日期不能早于今天');
+    const fromStation = resolveStation(q.from);
+    if (!fromStation) throw new Error(`未找到出发站：${q.from}`);
+    const toStation = resolveStation(q.to);
+    if (!toStation) throw new Error(`未找到到达站：${q.to}`);
+    let middleStation = null;
+    if (q.middleStation && String(q.middleStation).trim()) {
+        middleStation = resolveStation(String(q.middleStation).trim());
+        if (!middleStation) throw new Error(`未找到中转站：${q.middleStation}`);
+    }
+    const flags = String(q.trainFilterFlags || '');
+    if (flags && !/^[GDZTKOFS]*$/.test(flags)) throw new Error('车次筛选参数无效');
+    const limitedNum = Math.min(30, Math.max(1, Number(q.limitedNum) || 10));
+    const lcPath = await getLCQueryPath();
+    const cookies = await getCookies();
+    const queryUrl = `${API_BASE}${lcPath}`;
+    const params = new URLSearchParams({
+        train_date: date,
+        from_station_telecode: fromStation.station_code,
+        to_station_telecode: toStation.station_code,
+        middle_station: middleStation ? middleStation.station_code : '',
+        result_index: '0',
+        can_query: 'Y',
+        isShowWZ: q.showWZ ? 'Y' : 'N',
+        purpose_codes: '00',
+        channel: 'E',
+    });
+    let interlineData: any[] = [];
+    let pages = 0;
+    while (interlineData.length < limitedNum && pages < 10) {
+        pages++;
+        const response = await fetchJson<InterlineQueryResponse>(queryUrl, params, {
+            Cookie: formatCookies(cookies),
+        });
+        if (typeof response?.data === 'string') {
+            throw new Error(
+                `未查到相关中转余票${response.errorMsg ? '：' + response.errorMsg : ''}`
+            );
+        }
+        const list = response?.data?.middleList || [];
+        interlineData = interlineData.concat(list);
+        if (!list.length || response?.data?.can_query === 'N') break;
+        params.set('result_index', String(response?.data?.result_index ?? 0));
+        if (pages < 10 && interlineData.length < limitedNum) await sleep(100);
+    }
+    const plansRaw = parseInterlinesInfo(interlineData, date);
+    const plans = filterTicketsInfo<InterlineInfo>(
+        plansRaw,
+        flags,
+        q.earliestStartTime ?? 0,
+        q.latestStartTime ?? 24,
+        q.sortFlag || '',
+        Boolean(q.sortReverse),
+        limitedNum
+    );
+    return {
+        date,
+        from: toSummary(fromStation),
+        to: toSummary(toStation),
+        middle: middleStation ? toSummary(middleStation) : null,
+        plans,
+    };
+}
+
+type TrainSearchResponse = {
+    status?: boolean;
+    data?: { train_no: string; [key: string]: any }[];
+    errorMsg?: string;
+};
+
+type RouteQueryResponse = {
+    status?: boolean;
+    data?: { data?: any[] };
+    errorMsg?: string;
+};
+
+export async function queryRouteStations(trainCodeRaw: string, departDateRaw: string) {
+    const trainCode = String(trainCodeRaw || '').trim().toUpperCase();
+    const departDate = String(departDateRaw || '').trim();
+    if (!trainCode) throw new Error('请输入车次号');
+    if (!isValidDateStr(departDate)) throw new Error('日期格式应为 yyyy-MM-dd');
+    const searchParams = new URLSearchParams({
+        keyword: trainCode,
+        date: departDate.replaceAll('-', ''),
+    });
+    const searchResponse = await fetchJson<TrainSearchResponse>(
+        `${SEARCH_API_BASE}/search/v1/train/search`,
+        searchParams
+    );
+    if (!searchResponse?.data || searchResponse.data.length === 0) {
+        throw new Error('未查询到对应车次');
+    }
+    const searchData = searchResponse.data[0];
+    const queryParams = new URLSearchParams({
+        'leftTicketDTO.train_no': searchData.train_no,
+        'leftTicketDTO.train_date': departDate,
+        rand_code: '',
+    });
+    const cookies = await getCookies();
+    const queryResponse = await fetchJson<RouteQueryResponse>(
+        `${API_BASE}/otn/queryTrainInfo/query`,
+        queryParams,
+        { Cookie: formatCookies(cookies) }
+    );
+    const routeStationsData = queryResponse?.data?.data;
+    if (!Array.isArray(routeStationsData) || routeStationsData.length === 0) {
+        throw new Error('未查询到相关车次经停信息');
+    }
+    const stations: RouteStationInfo[] = routeStationsData.map((item: any, index: number) => {
+        if (index === 0) {
+            return {
+                train_class_name: item.train_class_name,
+                service_type: item.service_type,
+                end_station_name: item.end_station_name,
+                station_name: item.station_name,
+                station_train_code: item.station_train_code,
+                arrive_time: item.arrive_time,
+                start_time: item.start_time,
+                lishi: item.running_time,
+                arrive_day_str: item.arrive_day_str,
+            };
+        }
+        return {
+            station_name: item.station_name,
+            station_train_code: item.station_train_code,
+            arrive_time: item.arrive_time,
+            start_time: item.start_time,
+            lishi: item.running_time,
+            arrive_day_str: item.arrive_day_str,
+        };
+    });
+    return {
+        trainCode: searchData.station_train_code || trainCode,
+        date: departDate,
+        fromStation: searchData.from_station,
+        toStation: searchData.to_station,
+        stations,
+    };
+}
+
+export type CalendarDayStatus =
+    | 'available'
+    | 'waitlist'
+    | 'none'
+    | 'no_class'
+    | 'error';
+
+export type CalendarDay = {
+    date: string;
+    price: number | null;
+    priceTrain: string | null;
+    status: CalendarDayStatus;
+    statusText: string;
+    trainCount: number;
+    availableCount: number;
+    error?: string;
+};
+
+const calendarCache = new Map<string, { at: number; day: CalendarDay }>();
+
+function summarizeCalendarDay(date: string, tickets: TicketInfo[]): CalendarDay {
+    const secondClass = tickets
+        .map((t) => ({
+            ticket: t,
+            price: t.prices.find((p) => p.seat_name === '二等座'),
+        }))
+        .filter((x) => x.price !== undefined);
+    if (secondClass.length === 0) {
+        return {
+            date,
+            price: null,
+            priceTrain: null,
+            status: 'no_class',
+            statusText: tickets.length ? '无二等座' : '无车次',
+            trainCount: tickets.length,
+            availableCount: 0,
+        };
+    }
+    const available = secondClass.filter(
+        (x) => ticketStatusKind(x.price!.num) === 'available'
+    );
+    const waitlist = secondClass.filter(
+        (x) => ticketStatusKind(x.price!.num) === 'waitlist'
+    );
+    let pool = available;
+    let status: CalendarDayStatus = 'available';
+    if (available.length === 0) {
+        if (waitlist.length > 0) {
+            pool = waitlist;
+            status = 'waitlist';
+        } else {
+            pool = secondClass;
+            status = 'none';
+        }
+    }
+    const best = pool.reduce((prev, cur) =>
+        (cur.price!.price || Number.MAX_SAFE_INTEGER) <
+        (prev.price!.price || Number.MAX_SAFE_INTEGER)
+            ? cur
+            : prev
+    );
+    const statusText =
+        status === 'available'
+            ? '有票'
+            : status === 'waitlist'
+              ? '候补'
+              : '无票';
+    return {
+        date,
+        price: best.price!.price || null,
+        priceTrain: best.ticket.start_train_code,
+        status,
+        statusText,
+        trainCount: tickets.length,
+        availableCount: available.length,
+    };
+}
+
+export type PriceCalendarInput = {
+    from: string;
+    to: string;
+    startDate: string;
+    endDate: string;
+};
+
+export async function queryPriceCalendar(q: PriceCalendarInput) {
+    const fromStation = resolveStation(q.from);
+    if (!fromStation) throw new Error(`未找到出发站：${q.from}`);
+    const toStation = resolveStation(q.to);
+    if (!toStation) throw new Error(`未找到到达站：${q.to}`);
+    const startDate = String(q.startDate || '').trim();
+    const endDate = String(q.endDate || '').trim();
+    if (!isValidDateStr(startDate) || !isValidDateStr(endDate)) {
+        throw new Error('日期格式应为 yyyy-MM-dd');
+    }
+    if (startDate > endDate) throw new Error('开始日期不能晚于结束日期');
+    const today = getTodayShanghai();
+    if (startDate < today) throw new Error('开始日期不能早于今天');
+    const dates: string[] = [];
+    let cursor = startDate;
+    while (cursor <= endDate && dates.length <= 15) {
+        dates.push(cursor);
+        cursor = addDays(cursor, 1);
+    }
+    if (dates.length === 0) throw new Error('日期范围无效');
+    if (cursor <= endDate) throw new Error('一次最多对比 15 天');
+    const days: CalendarDay[] = [];
+    for (let i = 0; i < dates.length; i++) {
+        const date = dates[i];
+        const key = `${fromStation.station_code}|${toStation.station_code}|${date}`;
+        const cached = calendarCache.get(key);
+        if (cached && Date.now() - cached.at < 120000) {
+            days.push(cached.day);
+            continue;
+        }
+        try {
+            const tickets = await queryTicketsRaw(
+                date,
+                fromStation.station_code,
+                toStation.station_code,
+                cleanStationName(fromStation.station_name),
+                cleanStationName(toStation.station_name)
+            );
+            const day = summarizeCalendarDay(date, tickets);
+            calendarCache.set(key, { at: Date.now(), day });
+            days.push(day);
+        } catch (error) {
+            days.push({
+                date,
+                price: null,
+                priceTrain: null,
+                status: 'error',
+                statusText: '查询失败',
+                trainCount: 0,
+                availableCount: 0,
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+        if (i < dates.length - 1) await sleep(180);
+    }
+    return {
+        from: toSummary(fromStation),
+        to: toSummary(toStation),
+        startDate,
+        endDate,
+        days,
+    };
+}
+
+export function build12306SearchUrl(
+    fromName: string,
+    fromCode: string,
+    toName: string,
+    toCode: string,
+    date: string
+): string {
+    const params = new URLSearchParams({
+        linktypeid: 'dc',
+        fs: `${fromName},${fromCode}`,
+        ts: `${toName},${toCode}`,
+        date,
+        flag: 'N,N,Y',
+    });
+    return `https://kyfw.12306.cn/otn/leftTicket/init?${params.toString()}`;
+}

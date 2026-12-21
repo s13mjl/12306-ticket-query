@@ -1,0 +1,534 @@
+import { api } from '../api.js';
+import { on, state } from '../state.js';
+import { createStationField } from '../station-picker.js';
+import {
+    buildBuyUrl,
+    downloadExportFile,
+    esc,
+    exportInterline,
+    fmtTime,
+    money,
+    priceMapOf,
+    seatInfo,
+    toast,
+} from '../ui.js';
+
+let rootEl = null;
+
+const I = {
+    from: null,
+    to: null,
+    middle: null,
+    date: '',
+    showWZ: false,
+    limitedNum: 10,
+    results: null,
+    meta: null,
+    loading: false,
+    error: null,
+    lastUpdated: 0,
+    expanded: new Set(),
+    fromPicker: null,
+    toPicker: null,
+    middlePicker: null,
+    dateInput: null,
+    els: {},
+    filters: { flags: [], timeSlot: 'all', keyword: '', sort: 'startTime-asc' },
+};
+
+const FLAG_DEFS = [
+    { flag: 'G', label: 'G 高铁' },
+    { flag: 'D', label: 'D 动车' },
+    { flag: 'Z', label: 'Z 直达' },
+    { flag: 'T', label: 'T 特快' },
+    { flag: 'K', label: 'K 快速' },
+    { flag: 'O', label: '其他' },
+    { flag: 'F', label: '复兴号' },
+    { flag: 'S', label: '智能动车' },
+];
+const TIME_SLOTS = [
+    { key: 'all', label: '全天', from: 0, to: 24 },
+    { key: '0-6', label: '00-06', from: 0, to: 6 },
+    { key: '6-12', label: '06-12', from: 6, to: 12 },
+    { key: '12-18', label: '12-18', from: 12, to: 18 },
+    { key: '18-24', label: '18-24', from: 18, to: 24 },
+];
+
+function transferLabel(plan) {
+    if (plan.same_train) return { text: '同车换乘', cls: 'green' };
+    if (plan.same_station) return { text: '同站换乘', cls: '' };
+    return { text: '换站换乘', cls: 'gold' };
+}
+
+function computeFlags(plan) {
+    const code = String(plan.start_train_code || '').toUpperCase();
+    const set = new Set();
+    if (code.startsWith('G') || code.startsWith('C')) set.add('G');
+    if (code.startsWith('D')) set.add('D');
+    if (code.startsWith('Z')) set.add('Z');
+    if (code.startsWith('T')) set.add('T');
+    if (code.startsWith('K')) set.add('K');
+    if (!['G', 'C', 'D', 'Z', 'T', 'K'].some((p) => code.startsWith(p))) set.add('O');
+    const tags = (plan.ticketList?.[0]?.dw_flag || []).concat(plan.ticketList?.[1]?.dw_flag || []);
+    if (tags.includes('复兴号')) set.add('F');
+    if (tags.includes('智能动车组')) set.add('S');
+    return set;
+}
+
+function getFilteredPlans() {
+    if (!I.results) return [];
+    const f = I.filters;
+    const slot = TIME_SLOTS.find((s) => s.key === f.timeSlot) || TIME_SLOTS[0];
+    let list = I.results.filter((plan) => {
+        if (f.flags.length) {
+            const flags = computeFlags(plan);
+            if (!f.flags.some((flag) => flags.has(flag))) return false;
+        }
+        const hour = parseInt(String(plan.start_time || '00:00').split(':')[0], 10) || 0;
+        if (hour < slot.from || hour >= slot.to) return false;
+        if (f.keyword) {
+            const kw = f.keyword.trim().toLowerCase();
+            if (kw) {
+                const hay = [
+                    plan.start_train_code,
+                    ...(plan.ticketList || []).map((t) => t.start_train_code),
+                    plan.from_station_name,
+                    plan.middle_station_name,
+                    plan.end_station_name,
+                ]
+                    .join(' ')
+                    .toLowerCase();
+                if (!hay.includes(kw)) return false;
+            }
+        }
+        return true;
+    });
+    const dir = f.sort.endsWith('-desc') ? -1 : 1;
+    const field = f.sort.replace(/-(asc|desc)$/, '');
+    list = list.slice().sort((a, b) => {
+        let cmp = 0;
+        if (field === 'startTime') {
+            cmp = `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`);
+        } else if (field === 'arriveTime') {
+            cmp = `${a.arrive_date} ${a.arrive_time}`.localeCompare(`${b.arrive_date} ${b.arrive_time}`);
+        } else if (field === 'duration') {
+            cmp = String(a.lishi).localeCompare(String(b.lishi));
+        }
+        if (cmp === 0) cmp = String(a.start_time).localeCompare(String(b.start_time));
+        return cmp * dir;
+    });
+    return list;
+}
+
+function briefSeats(ticket) {
+    const prices = (ticket.prices || []).slice(0, 6);
+    const parts = prices.map((p) => {
+        const info = seatInfo(p.num);
+        return `<span class="station">${esc(p.seat_name)}</span> <b style="font-variant-numeric:tabular-nums">${money(p.price)}</b> <span class="st ${info.kind}">${esc(info.short)}</span>`;
+    });
+    return `<div style="display:flex;flex-direction:column;gap:2px">${parts.join('') || '<span class="station">—</span>'}</div>`;
+}
+
+function planDetailHtml(plan) {
+    const legs = plan.ticketList || [];
+    return `<tr class="detail-row"><td colspan="7"><div class="detail-panel">
+      <div style="margin-bottom:4px">换乘站：<b style="color:var(--text)">${esc(plan.middle_station_name)}</b> · 换乘等待 ${esc(plan.wait_time || '--')} · 总历时 ${esc(plan.lishi || '--')} · 换乘类型 ${esc(transferLabel(plan).text)}</div>
+      ${legs
+          .map((leg, idx) => {
+              const prices = leg.prices || [];
+              return `<div class="leg-title">第 ${idx + 1} 程：${esc(leg.start_train_code)} ${esc(leg.from_station)} ${esc(leg.start_time)} → ${esc(leg.to_station)} ${esc(leg.arrive_time)}（历时 ${esc(leg.lishi)}）</div>
+              <table class="leg-table"><thead><tr><th>席别</th><th>票价</th><th>余票</th></tr></thead><tbody>
+                ${prices
+                    .map((p) => {
+                        const info = seatInfo(p.num);
+                        return `<tr><td>${esc(p.seat_name)}</td><td>${money(p.price)}</td><td><span class="st ${info.kind}">${esc(info.full)}</span></td></tr>`;
+                    })
+                    .join('') || '<tr><td colspan="3" class="station">暂无席别数据</td></tr>'}
+              </tbody></table>`;
+          })
+          .join('')}
+    </div></td></tr>`;
+}
+
+function renderTable() {
+    const box = I.els.table;
+    if (!box) return;
+    if (I.error) {
+        box.innerHTML = `<div class="error-box">${esc(I.error)}</div>`;
+        return;
+    }
+    if (!I.results && I.loading) {
+        box.innerHTML = `<div class="empty"><span class="spinner"></span> 正在查询 12306 中转方案…</div>`;
+        return;
+    }
+    if (!I.results) {
+        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>可选填中转站（留空由 12306 推荐），支持同车换乘、同站换乘、换站换乘。</div>`;
+        return;
+    }
+    const filtered = getFilteredPlans();
+    I.filtered = filtered;
+    if (!filtered.length) {
+        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${I.results.length ? '试试放宽筛选条件或换一天查询。' : '12306 未返回相关中转余票，换个日期或路线试试。'}</div>`;
+        return;
+    }
+    const buyUrl = buildBuyUrl(I.meta.from.name, I.meta.from.code, I.meta.to.name, I.meta.to.code, I.date);
+    const rows = filtered
+        .map((plan, idx) => {
+            const key = `${plan.start_date}|${plan.start_time}|${plan.start_train_code}|${plan.middle_station_name}|${plan.arrive_time}|${idx}`;
+            const expanded = I.expanded.has(key);
+            const tr = transferLabel(plan);
+            const legs = plan.ticketList || [];
+            const legCells = [0, 1]
+                .map((i) => {
+                    const leg = legs[i];
+                    if (!leg) return `<td><span class="station">—</span></td>`;
+                    return `<td><div class="code" style="font-size:13px">${esc(leg.start_train_code)}</div><div class="station">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</div>${briefSeats(leg)}</td>`;
+                })
+                .join('');
+            const row = `<tr class="data-row ${expanded ? 'selected' : ''}" data-key="${esc(key)}">
+                <td><span class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</span><div class="station">${esc(plan.start_date)} 出发${plan.arrive_date && plan.arrive_date !== plan.start_date ? ' · ' + esc(plan.arrive_date) + ' 到达' : ''}</div><div class="dur" style="font-size:12px">总历时 ${esc(plan.lishi)}</div></td>
+                <td><div class="station" style="color:var(--text);font-weight:600">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div><div class="tags" style="margin-top:4px"><span class="tg ${tr.cls}">${esc(tr.text)}</span>${plan.same_station ? '' : '<span class="tg gray">需换站</span>'}</div></td>
+                <td><span class="tg ${tr.cls}">${esc(tr.text)}</span><div class="station" style="margin-top:3px">等待 ${esc(plan.wait_time || '--')}</div></td>
+                <td><span class="code" style="font-size:13px">${esc(legs.map((l) => l.start_train_code).join(' → '))}</span></td>
+                ${legCells}
+                <td class="ops">
+                  <button data-action="toggle" data-key="${esc(key)}">${expanded ? '收起' : '展开'}</button>
+                  <a href="${esc(buyUrl)}" target="_blank" rel="noopener noreferrer">12306</a>
+                </td>
+            </tr>`;
+            return expanded ? row + planDetailHtml(plan) : row;
+        })
+        .join('');
+    box.innerHTML = `<table class="grid ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}" style="min-width:1180px">
+      <thead><tr><th>出发 / 到达</th><th>路线</th><th>换乘</th><th>车次</th><th>第一程</th><th>第二程</th><th>操作</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>`;
+}
+
+function renderStatus() {
+    const el = I.els.status;
+    if (!el) return;
+    const total = I.results ? I.results.length : 0;
+    const filtered = getFilteredPlans();
+    const updateText = I.loading
+        ? '正在刷新…'
+        : I.lastUpdated
+          ? `数据更新于 ${fmtTime(I.lastUpdated)}`
+          : '尚未查询';
+    el.innerHTML = `<span><i class="dot"></i>${esc(updateText)}</span>
+      <span>共 <span class="count">${total}</span> 个方案，已筛出 <span class="count">${filtered.length}</span> 个</span>
+      <div class="right"><span>导出：<button class="btn link" data-action="export-csv">CSV</button> / <button class="btn link" data-action="export-json">JSON</button></span></div>`;
+}
+
+function updateFilterControls() {
+    const bar = I.els.filterbar;
+    if (!bar) return;
+    bar.querySelectorAll('[data-flag]').forEach((btn) => {
+        const flag = btn.dataset.flag;
+        btn.classList.toggle('on', flag === '' ? I.filters.flags.length === 0 : I.filters.flags.includes(flag));
+    });
+    bar.querySelectorAll('[data-slot]').forEach((btn) => {
+        btn.classList.toggle('on', btn.dataset.slot === I.filters.timeSlot);
+    });
+    const kw = bar.querySelector('[data-keyword]');
+    if (kw && document.activeElement !== kw) kw.value = I.filters.keyword;
+    const sortSel = bar.querySelector('[data-sort]');
+    if (sortSel) sortSel.value = I.filters.sort;
+}
+
+async function runQuery({ recordHistory = true } = {}) {
+    I.from = I.fromPicker.getValue();
+    I.to = I.toPicker.getValue();
+    I.middle = I.middlePicker.getValue();
+    I.date = I.dateInput.value;
+    if (!I.from || !I.to) {
+        toast('请先选择出发站和到达站', 'error');
+        return;
+    }
+    if (I.from.code === I.to.code) {
+        toast('出发站和到达站不能相同', 'error');
+        return;
+    }
+    if (!I.date || I.date < state.today) {
+        toast('查询日期不能早于今天', 'error');
+        return;
+    }
+    I.loading = true;
+    I.error = null;
+    I.expanded.clear();
+    renderTable();
+    renderStatus();
+    try {
+        const data = await api('/api/interline', {
+            method: 'POST',
+            body: {
+                date: I.date,
+                from: I.from.code,
+                to: I.to.code,
+                middleStation: I.middle?.code || '',
+                showWZ: I.showWZ,
+                limitedNum: I.limitedNum,
+            },
+        });
+        I.results = data.plans || [];
+        I.meta = { from: data.from, to: data.to, middle: data.middle, date: data.date };
+        I.lastUpdated = Date.now();
+        I.loading = false;
+        if (recordHistory) {
+            try {
+                const h = await api('/api/history', {
+                    method: 'POST',
+                    body: {
+                        type: 'interline',
+                        from: { code: I.meta.from.code, name: I.meta.from.name },
+                        to: { code: I.meta.to.code, name: I.meta.to.name },
+                        middle: I.meta.middle
+                            ? { code: I.meta.middle.code, name: I.meta.middle.name }
+                            : null,
+                        date: I.date,
+                    },
+                });
+                state.history = h.history || state.history;
+            } catch {
+                // 忽略历史记录失败
+            }
+        }
+        renderTable();
+        renderStatus();
+    } catch (error) {
+        I.loading = false;
+        I.results = null;
+        I.meta = null;
+        I.error = error.message;
+        renderTable();
+        renderStatus();
+    }
+}
+
+export function render(container, context) {
+    rootEl = container;
+    const params = context.params?.requery;
+    if (params) {
+        if (params.from) I.from = params.from;
+        if (params.to) I.to = params.to;
+        if (params.middle) I.middle = params.middle;
+        if (params.date) I.date = params.date;
+    }
+    if (!I.date || I.date < state.today) I.date = state.today;
+    rootEl.innerHTML = '';
+
+    const querybar = document.createElement('div');
+    querybar.className = 'querybar';
+    const qgroup = document.createElement('div');
+    qgroup.className = 'qgroup';
+    const fromField = createStationField({
+        label: '出发',
+        value: I.from,
+        placeholder: '出发站',
+        onChange: (v) => {
+            I.from = v;
+        },
+    });
+    const toField = createStationField({
+        label: '到达',
+        value: I.to,
+        placeholder: '到达站',
+        onChange: (v) => {
+            I.to = v;
+        },
+    });
+    I.fromPicker = fromField.picker;
+    I.toPicker = toField.picker;
+    qgroup.appendChild(fromField.field);
+    const swapBtn = document.createElement('button');
+    swapBtn.type = 'button';
+    swapBtn.className = 'swap';
+    swapBtn.title = '交换出发站和到达站';
+    swapBtn.textContent = '⇄';
+    qgroup.appendChild(swapBtn);
+    qgroup.appendChild(toField.field);
+    querybar.appendChild(qgroup);
+
+    const middleField = createStationField({
+        label: '中转',
+        value: I.middle,
+        placeholder: '可选',
+        allowEmpty: true,
+        onChange: (v) => {
+            I.middle = v;
+        },
+    });
+    I.middlePicker = middleField.picker;
+    middleField.field.style.flex = '0 0 140px';
+    querybar.appendChild(middleField.field);
+
+    const dateField = document.createElement('div');
+    dateField.className = 'qfield date-field';
+    dateField.innerHTML = `<label>日期</label><input type="date">`;
+    I.dateInput = dateField.querySelector('input');
+    I.dateInput.min = state.today;
+    I.dateInput.value = I.date;
+    querybar.appendChild(dateField);
+
+    const limitField = document.createElement('div');
+    limitField.className = 'qfield';
+    limitField.style.flex = '0 0 104px';
+    limitField.innerHTML = `<label>方案</label><select><option value="10">10 条</option><option value="20">20 条</option><option value="30">30 条</option></select>`;
+    const limitSelect = limitField.querySelector('select');
+    limitSelect.value = String(I.limitedNum);
+    limitSelect.addEventListener('change', () => {
+        I.limitedNum = Number(limitSelect.value) || 10;
+    });
+    querybar.appendChild(limitField);
+
+    const wzLabel = document.createElement('label');
+    wzLabel.className = 'toglabel';
+    wzLabel.innerHTML = `<input type="checkbox" ${I.showWZ ? 'checked' : ''}>显示无座`;
+    wzLabel.querySelector('input').addEventListener('change', (e) => {
+        I.showWZ = e.target.checked;
+    });
+    querybar.appendChild(wzLabel);
+
+    const queryBtn = document.createElement('button');
+    queryBtn.type = 'button';
+    queryBtn.className = 'primary-btn';
+    queryBtn.textContent = '查询中转';
+    querybar.appendChild(queryBtn);
+
+    const favBtn = document.createElement('button');
+    favBtn.type = 'button';
+    favBtn.className = 'btn';
+    favBtn.textContent = '收藏路线';
+    querybar.appendChild(favBtn);
+    rootEl.appendChild(querybar);
+
+    swapBtn.addEventListener('click', () => {
+        const a = I.fromPicker.getValue();
+        const b = I.toPicker.getValue();
+        I.fromPicker.setValue(b, { silent: true });
+        I.toPicker.setValue(a, { silent: true });
+        I.from = b;
+        I.to = a;
+    });
+    queryBtn.addEventListener('click', () => void runQuery({ recordHistory: true }));
+    favBtn.addEventListener('click', async () => {
+        const from = I.fromPicker.getValue();
+        const to = I.toPicker.getValue();
+        if (!from || !to) {
+            toast('请先选择出发站和到达站', 'error');
+            return;
+        }
+        try {
+            const data = await api('/api/favorites/routes', { method: 'POST', body: { from, to } });
+            state.favorites = data.favorites;
+            toast(`已收藏路线 ${from.name} → ${to.name}`, 'success', { timeout: 2500 });
+        } catch (error) {
+            toast(error.message, 'error');
+        }
+    });
+
+    const filterbar = document.createElement('div');
+    filterbar.className = 'filterbar';
+    filterbar.innerHTML = `
+      <div class="fgroup">
+        <span class="lbl">车次</span>
+        <button type="button" class="tog" data-flag="">全部</button>
+        ${FLAG_DEFS.map((f) => `<button type="button" class="tog" data-flag="${f.flag}">${esc(f.label)}</button>`).join('')}
+      </div>
+      <div class="fgroup">
+        <span class="lbl">出发时段</span>
+        ${TIME_SLOTS.map((s) => `<button type="button" class="tog" data-slot="${s.key}">${esc(s.label)}</button>`).join('')}
+      </div>
+      <input type="text" class="text-input" data-keyword placeholder="车次 / 换乘站关键词">
+      <div class="sortbar">
+        <span>排序</span>
+        <select data-sort>
+          <option value="startTime-asc">出发时间 早→晚</option>
+          <option value="startTime-desc">出发时间 晚→早</option>
+          <option value="arriveTime-asc">到达时间 早→晚</option>
+          <option value="duration-asc">总历时 短→长</option>
+          <option value="duration-desc">总历时 长→短</option>
+        </select>
+      </div>`;
+    rootEl.appendChild(filterbar);
+    I.els.filterbar = filterbar;
+
+    filterbar.addEventListener('click', (e) => {
+        const flagBtn = e.target.closest('[data-flag]');
+        if (flagBtn) {
+            const flag = flagBtn.dataset.flag;
+            if (flag === '') I.filters.flags = [];
+            else if (I.filters.flags.includes(flag)) I.filters.flags = I.filters.flags.filter((x) => x !== flag);
+            else I.filters.flags = [...I.filters.flags, flag];
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+            return;
+        }
+        const slotBtn = e.target.closest('[data-slot]');
+        if (slotBtn) {
+            I.filters.timeSlot = slotBtn.dataset.slot;
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+        }
+    });
+    let kwTimer = null;
+    filterbar.querySelector('[data-keyword]').addEventListener('input', (e) => {
+        clearTimeout(kwTimer);
+        kwTimer = setTimeout(() => {
+            I.filters.keyword = e.target.value;
+            renderTable();
+            renderStatus();
+        }, 150);
+    });
+    filterbar.querySelector('[data-sort]').addEventListener('change', (e) => {
+        I.filters.sort = e.target.value;
+        renderTable();
+        renderStatus();
+    });
+
+    const tableWrap = document.createElement('div');
+    tableWrap.className = 'tablebox';
+    rootEl.appendChild(tableWrap);
+    I.els.table = tableWrap;
+    tableWrap.addEventListener('click', (e) => {
+        if (e.target.closest('a')) return;
+        const btn = e.target.closest('[data-action="toggle"]');
+        const tr = e.target.closest('tr.data-row');
+        const key = btn?.dataset.key || tr?.dataset.key;
+        if (!key) return;
+        if (I.expanded.has(key)) I.expanded.delete(key);
+        else I.expanded.add(key);
+        renderTable();
+    });
+
+    const status = document.createElement('div');
+    status.className = 'statusbar';
+    rootEl.appendChild(status);
+    I.els.status = status;
+    status.addEventListener('click', async (e) => {
+        const btn = e.target.closest('[data-action]');
+        if (!btn) return;
+        const action = btn.dataset.action;
+        if (!['export-csv', 'export-json'].includes(action)) return;
+        if (!I.results || !I.meta) {
+            toast('暂无可导出的中转结果', 'warn');
+            return;
+        }
+        const result = exportInterline(getFilteredPlans(), I.meta, action === 'export-csv' ? 'csv' : 'json');
+        await downloadExportFile(result);
+    });
+
+    updateFilterControls();
+    renderTable();
+    renderStatus();
+    if (params) {
+        void runQuery({ recordHistory: true });
+    }
+}
+
+// 主题/排版设置变化时更新表格密度
+on('settings-changed', () => {
+    if (rootEl && I.results) renderTable();
+});

@@ -1,0 +1,17 @@
+{
+  "name": "12306-gui-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build:web": "node scripts/build.mjs web",
+    "build:server": "node scripts/build.mjs server",
+    "build:all": "node scripts/build.mjs all",
+    "build:exe": "node scripts/build.mjs all && cargo build --release --manifest-path shell/Cargo.toml && node scripts/publish-exe.mjs",
+    "dev:server": "node scripts/build.mjs server && node build-output/server.cjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0",
+    "resedit": "^3.1.1"
+  }
+}
