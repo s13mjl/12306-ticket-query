@@ -101,6 +101,29 @@ function arriveDayHint(startDate, arriveDate) {
     return days === 1 ? '次日' : `+${days}天`;
 }
 
+function dayOffsetHint(offset) {
+    if (offset === null || offset === undefined) return '';
+    const days = Number(offset);
+    if (!Number.isFinite(days) || days === 0) return '';
+    if (days === 1) return '次日';
+    if (days === -1) return '前一天';
+    return days > 0 ? `+${days}天` : `前${Math.abs(days)}天`;
+}
+
+function wholeTimeHtml(time, dayOffset) {
+    if (!time) return '<span class="station">—</span>';
+    const hint = dayOffsetHint(dayOffset);
+    return `<span class="tt-time tt-whole">${esc(time)}</span>${
+        hint ? `<span class="tt-sub">${esc(hint)}</span>` : ''
+    }`;
+}
+
+function wholeTimeCsv(time, dayOffset) {
+    if (!time) return '';
+    const hint = dayOffsetHint(dayOffset);
+    return hint ? `${hint} ${time}` : time;
+}
+
 function sortOptionsFor(mode) {
     return SORT_OPTIONS[mode] || [];
 }
@@ -252,9 +275,11 @@ function stationPanelHtml(res) {
                 <td>${trainLinkHtml(row.train_code)}</td>
                 <td><span class="tg gray">${esc(row.train_class_name || '—')}</span></td>
                 <td>${esc(row.origin_station || '—')}</td>
-                <td>${esc(row.destination_station || '—')}</td>
+                <td>${wholeTimeHtml(row.origin_depart_time, row.origin_depart_day_offset)}</td>
                 <td>${arrive}</td>
                 <td>${depart}</td>
+                <td>${wholeTimeHtml(row.destination_arrive_time, row.destination_arrive_day_offset)}</td>
+                <td>${esc(row.destination_station || '—')}</td>
                 <td>${esc(stay)}</td>
                 <td><span class="station">${esc(row.platform || '—')}</span></td>
             </tr>`;
@@ -262,7 +287,7 @@ function stationPanelHtml(res) {
         .join('');
     const emptyRow =
         rows.length === 0
-            ? `<tr><td colspan="9"><div class="empty">没有符合筛选条件的车次</div></td></tr>`
+            ? `<tr><td colspan="11"><div class="empty">没有符合筛选条件的车次</div></td></tr>`
             : '';
     return `<div class="panel">
       <div class="panel-head">
@@ -270,8 +295,20 @@ function stationPanelHtml(res) {
         <button type="button" class="btn small" data-export-tt>导出 CSV</button>
       </div>
       <div class="tablebox flat">
-        <table class="grid timetable-table ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}">
-          <thead><tr><th>序号</th><th>车次</th><th>等级</th><th>始发站</th><th>终到站</th><th>到达时间</th><th>出发时间</th><th>停留</th><th>站台</th></tr></thead>
+        <table class="grid timetable-table tt-station-table ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}">
+          <thead><tr>
+            <th>序号</th>
+            <th>车次</th>
+            <th>等级</th>
+            <th>始发站</th>
+            <th title="整班车次从始发站出发的时间">全程出发</th>
+            <th title="到达所选车站的时间">到达本站</th>
+            <th title="从所选车站出发的时间">出发本站</th>
+            <th title="整班车次到达终到站的时间">全程到达</th>
+            <th>终到站</th>
+            <th>停留</th>
+            <th>站台</th>
+          </tr></thead>
           <tbody>${body}${emptyRow}</tbody>
         </table>
       </div>
@@ -457,16 +494,18 @@ async function exportCurrent() {
             toast('没有可导出的数据', 'warn');
             return;
         }
-        csvRows = [['序号', '车次', '等级', '始发站', '终到站', '到达时间', '出发时间', '停留', '站台']];
+        csvRows = [['序号', '车次', '等级', '始发站', '全程出发', '到达本站', '出发本站', '全程到达', '终到站', '停留', '站台']];
         rows.forEach((row, idx) => {
             csvRows.push([
                 idx + 1,
                 row.train_code,
                 row.train_class_name || '',
                 row.origin_station || '',
-                row.destination_station || '',
+                wholeTimeCsv(row.origin_depart_time, row.origin_depart_day_offset),
                 row.is_origin || !row.arrive_time ? '始发' : row.arrive_time,
                 row.is_terminal || !row.start_time ? '终到' : row.start_time,
+                wholeTimeCsv(row.destination_arrive_time, row.destination_arrive_day_offset),
+                row.destination_station || '',
                 row.stopover_minutes ? `${row.stopover_minutes}分钟` : '',
                 row.platform || '',
             ]);

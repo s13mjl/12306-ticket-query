@@ -1386,6 +1386,14 @@ function normalizeDurationText(value: any): string {
     return `${match[1].padStart(2, '0')}:${match[2]}`;
 }
 
+function yyyymmddToUtcDay(value: any): number | null {
+    const raw = String(value ?? '').trim();
+    const match = /^(\d{4})(\d{2})(\d{2})$/.exec(raw);
+    if (!match) return null;
+    const time = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+    return Number.isFinite(time) ? Math.floor(time / 86400000) : null;
+}
+
 function formatPlatformNo(value: any): string {
     return [...new Set(String(value ?? '').split('#').map((item) => item.trim()).filter(Boolean))].join(
         ' / '
@@ -1456,6 +1464,43 @@ async function queryStationTimetable(
         const arriveTime = isOrigin ? '' : arriveClock;
         const startTime = isTerminal ? '' : startClock;
         if (!arriveTime && !startTime) continue;
+        const originDepartClock = normalizeClockTime(item.start_start_time);
+        const destinationArriveClock = normalizeClockTime(item.end_arrive_time);
+        const originDepartTime = originDepartClock || (isOrigin ? startClock : '');
+        const destinationArriveTime = destinationArriveClock || (isTerminal ? arriveClock : '');
+        const stationDay = yyyymmddToUtcDay(stationDate || yyyymmdd);
+        const originDay = yyyymmddToUtcDay(item.start_train_date);
+        const startDayDiffFromApi = Number(item.start_day_diff);
+        let stationOffsetFromOrigin: number | null = null;
+        if (stationDay !== null && originDay !== null) {
+            stationOffsetFromOrigin = stationDay - originDay;
+        } else if (Number.isFinite(startDayDiffFromApi)) {
+            stationOffsetFromOrigin = startDayDiffFromApi;
+        }
+        const originDepartDayOffset =
+            stationOffsetFromOrigin !== null
+                ? stationOffsetFromOrigin === 0
+                    ? 0
+                    : -stationOffsetFromOrigin
+                : null;
+        let destinationArriveDayOffset: number | null = null;
+        if (stationOffsetFromOrigin !== null) {
+            const arriveDayDiffFromApi = Number(item.arrive_day_diff);
+            let destOffsetFromOrigin = stationOffsetFromOrigin;
+            if (isTerminal && Number.isFinite(arriveDayDiffFromApi)) {
+                destOffsetFromOrigin = arriveDayDiffFromApi;
+            } else {
+                const departureClockForCompare = startClock || originDepartClock || '';
+                if (
+                    departureClockForCompare &&
+                    destinationArriveTime &&
+                    destinationArriveTime <= departureClockForCompare
+                ) {
+                    destOffsetFromOrigin += 1;
+                }
+            }
+            destinationArriveDayOffset = destOffsetFromOrigin - stationOffsetFromOrigin;
+        }
         const trainNo = String(item.train_no || '').trim();
         const key = `${trainNo}|${trainCode}|${arriveTime}|${startTime}`;
         if (seen.has(key)) continue;
@@ -1468,6 +1513,10 @@ async function queryStationTimetable(
             destination_station: destinationStation,
             arrive_time: arriveTime,
             start_time: startTime,
+            origin_depart_time: originDepartTime,
+            origin_depart_day_offset: originDepartDayOffset,
+            destination_arrive_time: destinationArriveTime,
+            destination_arrive_day_offset: destinationArriveDayOffset,
             is_origin: isOrigin,
             is_terminal: isTerminal,
             stopover_minutes:

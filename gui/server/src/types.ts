@@ -87,6 +87,10 @@ export type TimetableStationTrain = {
     destination_station: string;
     arrive_time: string;
     start_time: string;
+    origin_depart_time: string;
+    origin_depart_day_offset: number | null;
+    destination_arrive_time: string;
+    destination_arrive_day_offset: number | null;
     is_origin: boolean;
     is_terminal: boolean;
     stopover_minutes: number | null;
