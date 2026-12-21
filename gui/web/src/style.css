@@ -82,10 +82,19 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .fgroup span.lbl{color:var(--muted);margin-right:2px}
 .fgroup.time-range-group{gap:3px}
 .time-range-label{color:var(--muted);font-size:11.5px;margin-left:2px;white-space:nowrap}
-.time-input{width:92px;height:24px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:4px;padding:0 4px;font-size:12px;font-variant-numeric:tabular-nums;color-scheme:light;outline:0}
-[data-theme="dark"] .time-input{color-scheme:dark}
+.time-input{width:92px;height:24px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:4px;padding:0 4px;font-size:12px;font-variant-numeric:tabular-nums;outline:0;text-align:center}
+.time-input::placeholder{color:var(--muted);letter-spacing:.5px}
 .time-input:focus{border-color:var(--brand)}
 .time-sep{color:var(--muted);font-size:11px}
+.time-pop{position:fixed;z-index:600;display:flex;gap:4px;width:138px;padding:5px;background:var(--surface);border:1px solid var(--border-strong);border-radius:7px;box-shadow:var(--shadow);box-sizing:border-box}
+.time-col-wrap{flex:1;min-width:0;display:flex;flex-direction:column}
+.time-col-title{font-size:10.5px;color:var(--muted);text-align:center;padding:1px 0 3px;line-height:1.2}
+.time-col{height:192px;overflow-y:auto;position:relative;overscroll-behavior:contain;scrollbar-width:thin}
+.time-col::-webkit-scrollbar{width:6px}
+.time-col::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:3px}
+.time-item{display:block;width:100%;height:24px;line-height:24px;border:0;background:transparent;color:var(--text);font-size:12.5px;text-align:center;cursor:pointer;border-radius:4px;padding:0;font-variant-numeric:tabular-nums}
+.time-item:hover{background:var(--brand-soft)}
+.time-item.selected{background:var(--brand);color:#fff;font-weight:600}
 .tog{border:1px solid transparent;background:transparent;color:var(--muted);border-radius:4px;padding:2px 7px;font-size:12px;cursor:pointer}
 .tog:hover{color:var(--text)}
 .tog.on{background:var(--brand-soft);color:var(--brand);border-color:var(--brand);font-weight:600}

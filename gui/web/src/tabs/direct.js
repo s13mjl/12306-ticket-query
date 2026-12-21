@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { emit, on, saveSettings, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
+import { enhanceTimeInputs } from '../time-picker.js';
 import {
     addDaysStr,
     buildBuyUrl,
@@ -536,13 +537,13 @@ function buildFilterBar() {
       <div class="fgroup time-range-group" title="精确到 hh:mm，起止均包含边界；只填一端也可筛选；起始晚于结束按跨午夜处理（如 22:00–06:00）">
         <span class="lbl">精确时段</span>
         <span class="time-range-label">出发</span>
-        <input type="time" class="time-input" step="60" data-start-from aria-label="出发时间起">
+        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-start-from aria-label="出发时间起" title="点击选择或输入 HH:mm">
         <span class="time-sep">–</span>
-        <input type="time" class="time-input" step="60" data-start-to aria-label="出发时间止">
+        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-start-to aria-label="出发时间止" title="点击选择或输入 HH:mm">
         <span class="time-range-label" style="margin-left:4px">到达</span>
-        <input type="time" class="time-input" step="60" data-arrive-from aria-label="到达时间起">
+        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-from aria-label="到达时间起" title="点击选择或输入 HH:mm">
         <span class="time-sep">–</span>
-        <input type="time" class="time-input" step="60" data-arrive-to aria-label="到达时间止">
+        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-to aria-label="到达时间止" title="点击选择或输入 HH:mm">
         <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
       </div>
       <label class="toglabel"><input type="checkbox" data-only-available>只看有票</label>
@@ -643,6 +644,7 @@ function buildFilterBar() {
         renderTable();
         renderStatus();
     });
+    enhanceTimeInputs(bar);
     return bar;
 }
 
