@@ -68,6 +68,61 @@ export function matchesClockRange(timeStr, fromStr, toStr) {
     return t <= to;
 }
 
+/**
+ * 解析总历时：支持 HH:mm（小时可超过 23）、x小时y分、以及纯数字小时（如 2.5）。
+ */
+export function parseDurationMinutes(value) {
+    if (value === null || value === undefined) return null;
+    const raw = String(value).trim();
+    if (!raw) return null;
+    let match = /^(\d{1,3}):(\d{1,2})$/.exec(raw);
+    if (match) {
+        const hours = Number(match[1]);
+        const minutes = Number(match[2]);
+        if (minutes > 59) return null;
+        return hours * 60 + minutes;
+    }
+    match = /^(\d{1,3})\s*(?:小时|时)\s*(?:(\d{1,2})\s*分?)?$/.exec(raw);
+    if (match) {
+        const hours = Number(match[1]);
+        const minutes = match[2] ? Number(match[2]) : 0;
+        if (minutes > 59) return null;
+        return hours * 60 + minutes;
+    }
+    match = /^(\d+(?:\.\d+)?)$/.exec(raw);
+    if (match) {
+        const hours = Number(match[1]);
+        if (!Number.isFinite(hours)) return null;
+        return Math.round(hours * 60);
+    }
+    return null;
+}
+
+export function normalizeDurationText(value) {
+    const minutes = parseDurationMinutes(value);
+    if (minutes === null || minutes < 0) return '';
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return `${String(hours).padStart(2, '0')}:${String(rest).padStart(2, '0')}`;
+}
+
+/**
+ * 总历时区间匹配，起止均包含边界；只填一端也可筛选；最短大于最长时无匹配。
+ */
+export function matchesDurationRange(durationStr, minStr, maxStr) {
+    const min = parseDurationMinutes(minStr);
+    const max = parseDurationMinutes(maxStr);
+    if (min === null && max === null) return true;
+    const duration = parseDurationMinutes(durationStr);
+    if (duration === null) return false;
+    if (min !== null && max !== null) {
+        if (min > max) return false;
+        return duration >= min && duration <= max;
+    }
+    if (min !== null) return duration >= min;
+    return duration <= max;
+}
+
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
 export function weekdayCN(dateStr) {

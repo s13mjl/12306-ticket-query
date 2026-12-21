@@ -12,7 +12,9 @@ import {
     exportInterline,
     fmtTime,
     matchesClockRange,
+    matchesDurationRange,
     money,
+    normalizeDurationText,
     priceMapOf,
     seatInfo,
     shortDateCN,
@@ -46,12 +48,15 @@ const I = {
         startTo: '',
         arriveFrom: '',
         arriveTo: '',
+        durationMin: '',
+        durationMax: '',
         onlyAvailable: false,
         strictFrom: true,
         strictTo: true,
         keywords: [],
         sort: 'startTime-asc',
     },
+    expandedPanels: { time: false, duration: false },
     calendar: { signature: '', loading: false, days: [], meta: null, error: null },
     calendarActive: false,
 };
@@ -134,6 +139,7 @@ function getFilteredPlans() {
         if (hour < slot.from || hour >= slot.to) return false;
         if (!matchesClockRange(plan.start_time, f.startFrom, f.startTo)) return false;
         if (!matchesClockRange(plan.arrive_time, f.arriveFrom, f.arriveTo)) return false;
+        if (!matchesDurationRange(plan.lishi, f.durationMin, f.durationMax)) return false;
         if (f.onlyAvailable && !planHasAvailableTickets(plan)) return false;
         if (I.meta) {
             const legs = plan.ticketList || [];
@@ -482,6 +488,53 @@ function renderKeywordOptions() {
     updateKeywordTrigger();
 }
 
+function formatClockRangeSummary(from, to) {
+    const start = String(from || '').trim();
+    const end = String(to || '').trim();
+    if (start && end) return `${start}–${end}`;
+    if (start) return `${start} 起`;
+    if (end) return `至 ${end}`;
+    return '';
+}
+
+function timeFilterSummary(filters) {
+    const parts = [];
+    const start = formatClockRangeSummary(filters.startFrom, filters.startTo);
+    const arrive = formatClockRangeSummary(filters.arriveFrom, filters.arriveTo);
+    if (start) parts.push(`出发 ${start}`);
+    if (arrive) parts.push(`到达 ${arrive}`);
+    return parts.join(' · ') || '不限';
+}
+
+function durationFilterSummary(filters) {
+    const min = normalizeDurationText(filters.durationMin);
+    const max = normalizeDurationText(filters.durationMax);
+    if (min && max) return `${min}–${max}`;
+    if (min) return `≥ ${min}`;
+    if (max) return `≤ ${max}`;
+    return '不限';
+}
+
+function syncCollapsibleFilters(box) {
+    if (!box) return;
+    const summaries = {
+        time: timeFilterSummary(I.filters),
+        duration: durationFilterSummary(I.filters),
+    };
+    for (const key of ['time', 'duration']) {
+        const toggle = box.querySelector(`[data-toggle-filter="${key}"]`);
+        const body = box.querySelector(`[data-filter-body="${key}"]`);
+        if (!toggle) continue;
+        const expanded = Boolean(I.expandedPanels[key]);
+        toggle.setAttribute('aria-expanded', String(expanded));
+        if (body) body.hidden = !expanded;
+        const summaryEl = toggle.querySelector('[data-filter-summary]');
+        const summary = summaries[key];
+        if (summaryEl) summaryEl.textContent = summary;
+        toggle.classList.toggle('has-value', summary !== '不限');
+    }
+}
+
 function updateFilterControls() {
     const bar = I.els.filterbar;
     if (!bar) return;
@@ -511,6 +564,15 @@ function updateFilterControls() {
         const input = bar.querySelector(selector);
         if (input && document.activeElement !== input) input.value = I.filters[key] || '';
     }
+    const durationBindings = [
+        ['[data-duration-min]', 'durationMin'],
+        ['[data-duration-max]', 'durationMax'],
+    ];
+    for (const [selector, key] of durationBindings) {
+        const input = bar.querySelector(selector);
+        if (input && document.activeElement !== input) input.value = I.filters[key] || '';
+    }
+    syncCollapsibleFilters(bar);
 }
 
 async function runQuery({ recordHistory = true } = {}) {
@@ -754,17 +816,38 @@ export function render(container, context) {
         <span class="lbl">出发时段</span>
         ${TIME_SLOTS.map((s) => `<button type="button" class="tog" data-slot="${s.key}">${esc(s.label)}</button>`).join('')}
       </div>
-      <div class="fgroup time-range-group" title="精确到 hh:mm，起止均包含边界；只填一端也可筛选；起始晚于结束按跨午夜处理（如 22:00–06:00）">
-        <span class="lbl">精确时段</span>
-        <span class="time-range-label">出发</span>
-        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-start-from aria-label="出发时间起" title="点击选择或输入 HH:mm">
-        <span class="time-sep">–</span>
-        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-start-to aria-label="出发时间止" title="点击选择或输入 HH:mm">
-        <span class="time-range-label" style="margin-left:4px">到达</span>
-        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-from aria-label="到达时间起" title="点击选择或输入 HH:mm">
-        <span class="time-sep">–</span>
-        <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-to aria-label="到达时间止" title="点击选择或输入 HH:mm">
-        <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
+      <div class="fgroup collapsible-filter">
+        <button type="button" class="filter-toggle" data-toggle-filter="time" aria-expanded="false" title="点击展开/收起精确时段筛选（精确到 hh:mm，起止均包含边界；起始晚于结束按跨午夜处理）">
+          <span class="lbl">精确时段</span>
+          <span class="filter-summary" data-filter-summary>不限</span>
+          <span class="filter-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="filter-body time-range-group" data-filter-body="time" hidden>
+          <span class="time-range-label">出发</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-start-from aria-label="出发时间起" title="点击选择或输入 HH:mm">
+          <span class="time-sep">–</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-start-to aria-label="出发时间止" title="点击选择或输入 HH:mm">
+          <span class="time-range-label" style="margin-left:4px">到达</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-from aria-label="到达时间起" title="点击选择或输入 HH:mm">
+          <span class="time-sep">–</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-to aria-label="到达时间止" title="点击选择或输入 HH:mm">
+          <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
+        </div>
+      </div>
+      <div class="fgroup collapsible-filter">
+        <button type="button" class="filter-toggle" data-toggle-filter="duration" aria-expanded="false" title="点击展开/收起总历时筛选（格式 hh:mm 或小时数，起止均包含边界）">
+          <span class="lbl">总历时</span>
+          <span class="filter-summary" data-filter-summary>不限</span>
+          <span class="filter-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="filter-body duration-range-group" data-filter-body="duration" hidden>
+          <span class="time-range-label">最短</span>
+          <input type="text" class="duration-input" placeholder="hh:mm" maxlength="6" data-duration-min aria-label="最短总历时" title="支持 hh:mm（如 02:30）或小时数（如 2.5）">
+          <span class="time-sep">–</span>
+          <span class="time-range-label">最长</span>
+          <input type="text" class="duration-input" placeholder="hh:mm" maxlength="6" data-duration-max aria-label="最长总历时" title="支持 hh:mm（如 08:00）或小时数（如 8）">
+          <button type="button" class="tog" data-clear-duration title="清空总历时筛选">清除</button>
+        </div>
       </div>
       <label class="toglabel" title="只保留每一程都有余票的中转方案；默认不勾选时不按余票筛选"><input type="checkbox" data-only-available>只看有票</label>
       <div class="fgroup strict-group" title="严格匹配站点：只保留第一程出发站 / 最后一程到达站与所选站点完全一致的中转方案，过滤同城附近车站；两个都取消则不限制">
@@ -795,6 +878,15 @@ export function render(container, context) {
     I.els.filterbar = filterbar;
 
     filterbar.addEventListener('click', (e) => {
+        const toggleBtn = e.target.closest('[data-toggle-filter]');
+        if (toggleBtn) {
+            const key = toggleBtn.dataset.toggleFilter;
+            if (key in I.expandedPanels) {
+                I.expandedPanels[key] = !I.expandedPanels[key];
+                syncCollapsibleFilters(filterbar);
+            }
+            return;
+        }
         const flagBtn = e.target.closest('[data-flag]');
         if (flagBtn) {
             const flag = flagBtn.dataset.flag;
@@ -832,6 +924,15 @@ export function render(container, context) {
             updateFilterControls();
             renderTable();
             renderStatus();
+            return;
+        }
+        const clearDurationBtn = e.target.closest('[data-clear-duration]');
+        if (clearDurationBtn) {
+            I.filters.durationMin = '';
+            I.filters.durationMax = '';
+            updateFilterControls();
+            renderTable();
+            renderStatus();
         }
     });
     filterbar.querySelector('[data-only-available]').addEventListener('change', (e) => {
@@ -852,8 +953,30 @@ export function render(container, context) {
     for (const [selector, key] of timeBindings) {
         filterbar.querySelector(selector).addEventListener('change', (e) => {
             I.filters[key] = e.target.value || '';
+            syncCollapsibleFilters(filterbar);
             renderTable();
             renderStatus();
+        });
+    }
+    const durationInputs = [
+        ['[data-duration-min]', 'durationMin'],
+        ['[data-duration-max]', 'durationMax'],
+    ];
+    for (const [selector, key] of durationInputs) {
+        const input = filterbar.querySelector(selector);
+        input.addEventListener('change', (e) => {
+            const normalized = normalizeDurationText(e.target.value);
+            e.target.value = normalized;
+            I.filters[key] = normalized;
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+        });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                e.target.blur();
+            }
         });
     }
     const keywordMulti = filterbar.querySelector('[data-keyword-multi]');
