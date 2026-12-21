@@ -312,6 +312,17 @@ table.grid tbody tr:last-child td{border-bottom:0}
 .stop-header .code{font-size:18px}
 .meta-pills{display:flex;gap:6px;flex-wrap:wrap}
 .meta-pill{font-size:11.5px;padding:1px 7px;border-radius:4px;background:var(--surface-2);border:1px solid var(--border);color:var(--muted)}
+.mode-switch{display:inline-flex;align-items:center;gap:2px;height:34px;padding:3px;background:var(--surface-2);border:1px solid var(--border);border-radius:6px;flex-shrink:0}
+.mode-switch button{border:0;background:transparent;color:var(--muted);height:26px;padding:0 12px;border-radius:4px;font-size:12.5px;font-weight:600;cursor:pointer;white-space:nowrap}
+.mode-switch button:hover{color:var(--text)}
+.mode-switch button.on{background:var(--brand);color:#fff}
+.panel-head .stop-header{margin-bottom:0}
+table.timetable-table{min-width:960px}
+.tt-link{border:0;background:transparent;padding:0;font-family:inherit;line-height:inherit;text-align:left;text-decoration:none}
+.tt-link:hover{text-decoration:underline}
+.tt-time{font-weight:700;font-variant-numeric:tabular-nums}
+.tt-sub{font-size:11px;color:var(--muted);margin-left:4px}
+.tt-route{white-space:normal !important;min-width:160px;max-width:250px;line-height:1.45}
 
 /* 收藏历史 */
 .subtabs{display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap}

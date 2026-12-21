@@ -16,6 +16,7 @@ import * as stopsTab from './tabs/stops.js';
 import * as compareTab from './tabs/compare.js';
 import * as monitorTab from './tabs/monitor.js';
 import * as favoritesTab from './tabs/favorites.js';
+import * as timetableTab from './tabs/timetable.js';
 
 const TABS = {
     direct: directTab,
@@ -24,6 +25,7 @@ const TABS = {
     compare: compareTab,
     monitor: monitorTab,
     favorites: favoritesTab,
+    timetable: timetableTab,
 };
 
 const view = document.getElementById('view');

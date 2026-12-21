@@ -5,6 +5,8 @@ import type {
     StationData,
     StationSummary,
     TicketInfo,
+    TimetablePairTrain,
+    TimetableStationTrain,
 } from './types.js';
 import { resolveStation, toSummary } from './stations.js';
 
@@ -14,6 +16,8 @@ const API_BASE = 'https://kyfw.12306.cn';
 const SEARCH_API_BASE = 'https://search.12306.cn';
 const LCQUERY_INIT_URL = 'https://kyfw.12306.cn/otn/lcQuery/init';
 const TICKETS_QUERY_INIT_URL = 'https://kyfw.12306.cn/otn/leftTicket/init';
+const MOBILE_BIGSCREEN_QUERY_URL =
+    'https://mobile.12306.cn/wxxcx/wechat/bigScreen/queryTrainByStation';
 
 const SEAT_TYPES: Record<string, { name: string; short: string }> = {
     '9': { name: '商务座', short: 'swz' },
@@ -1321,6 +1325,305 @@ export async function queryRouteStations(trainCodeRaw: string, departDateRaw: st
         fromStation: searchData.from_station,
         toStation: searchData.to_station,
         stations,
+    };
+}
+
+type MobileBigScreenResponse = {
+    status?: boolean;
+    errorMsg?: string;
+    noLogin?: string;
+    data?: any[];
+};
+
+async function fetchMobilePostForm<T>(url: string, form: URLSearchParams): Promise<T> {
+    let response: Response;
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers: {
+                'User-Agent':
+                    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.44 NetType/WIFI Language/zh_CN',
+                Referer: 'https://mobile.12306.cn/',
+                Origin: 'https://mobile.12306.cn',
+                Accept: 'application/json, text/plain, */*',
+                'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+            },
+            body: form.toString(),
+            signal: AbortSignal.timeout(15000),
+        });
+    } catch (error) {
+        throw new Error(
+            `请求 12306 失败（${error instanceof Error ? error.message : '网络错误'}）`
+        );
+    }
+    if (!response.ok) {
+        throw new Error(`12306 请求失败（HTTP ${response.status}）`);
+    }
+    const text = await response.text();
+    try {
+        return JSON.parse(text) as T;
+    } catch {
+        throw new Error('12306 返回数据格式异常');
+    }
+}
+
+function normalizeClockTime(value: any): string {
+    const raw = String(value ?? '').trim();
+    const match = /^(\d{1,2}):(\d{2})$/.exec(raw);
+    if (!match) return '';
+    const hour = parseInt(match[1], 10);
+    const minute = parseInt(match[2], 10);
+    if (hour > 23 || minute > 59) return '';
+    return `${String(hour).padStart(2, '0')}:${match[2]}`;
+}
+
+function normalizeDurationText(value: any): string {
+    const raw = String(value ?? '').trim();
+    const match = /^(\d{1,3}):(\d{2})$/.exec(raw);
+    if (!match) return '';
+    const minute = parseInt(match[2], 10);
+    if (minute > 59) return '';
+    return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+function formatPlatformNo(value: any): string {
+    return [...new Set(String(value ?? '').split('#').map((item) => item.trim()).filter(Boolean))].join(
+        ' / '
+    );
+}
+
+function parseStopoverMinutes(value: any): number | null {
+    const raw = String(value ?? '').trim();
+    if (!/^\d+$/.test(raw)) return null;
+    const minutes = parseInt(raw, 10);
+    return minutes > 0 ? minutes : null;
+}
+
+// 12306 微信小程序车站车次大屏：返回所选日期经过该站的完整车次（含始发/终到与到发时间）
+async function queryStationTimetable(
+    date: string,
+    station: StationData
+): Promise<TimetableStationTrain[]> {
+    const yyyymmdd = date.replaceAll('-', '');
+    const form = new URLSearchParams({
+        train_start_date: yyyymmdd,
+        train_station_code: station.station_code,
+    });
+    const response = await fetchMobilePostForm<MobileBigScreenResponse>(
+        MOBILE_BIGSCREEN_QUERY_URL,
+        form
+    );
+    if (!response?.status) {
+        throw new Error(
+            response?.errorMsg
+                ? `查询车站时刻表失败：${response.errorMsg}`
+                : '查询车站时刻表失败'
+        );
+    }
+    const list = Array.isArray(response.data) ? response.data : [];
+    const stationName = cleanStationName(station.station_name);
+    const trains: TimetableStationTrain[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const stationDate = String(item.station_train_date || '').trim();
+        if (stationDate && stationDate !== yyyymmdd) continue;
+        const trainCode = String(item.station_train_code || '').trim();
+        if (!trainCode) continue;
+        const currentStation = cleanStationName(item.station_name) || stationName;
+        const originStation =
+            cleanStationName(item.start_station_name) ||
+            cleanStationName(resolveStation(String(item.start_station_telecode || ''))?.station_name) ||
+            String(item.start_station_telecode || '');
+        const destinationStation =
+            cleanStationName(item.end_station_name) ||
+            cleanStationName(resolveStation(String(item.end_station_telecode || ''))?.station_name) ||
+            String(item.end_station_telecode || '');
+        const rawArrive = String(item.arrive_time ?? '').trim();
+        const rawStart = String(item.start_time ?? '').trim();
+        const arriveClock = normalizeClockTime(rawArrive);
+        const startClock = normalizeClockTime(rawStart);
+        const isOrigin =
+            (originStation && currentStation === originStation) ||
+            !arriveClock ||
+            rawArrive === '----' ||
+            rawArrive === '--';
+        const isTerminal =
+            (destinationStation && currentStation === destinationStation) ||
+            !startClock ||
+            rawStart === '----' ||
+            rawStart === '--';
+        const arriveTime = isOrigin ? '' : arriveClock;
+        const startTime = isTerminal ? '' : startClock;
+        if (!arriveTime && !startTime) continue;
+        const trainNo = String(item.train_no || '').trim();
+        const key = `${trainNo}|${trainCode}|${arriveTime}|${startTime}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        trains.push({
+            train_code: trainCode,
+            train_no: trainNo,
+            train_class_name: String(item.train_class_name || '').trim(),
+            origin_station: originStation,
+            destination_station: destinationStation,
+            arrive_time: arriveTime,
+            start_time: startTime,
+            is_origin: isOrigin,
+            is_terminal: isTerminal,
+            stopover_minutes:
+                isOrigin || isTerminal ? null : parseStopoverMinutes(item.stopover_time),
+            platform: formatPlatformNo(item.platform_no),
+        });
+    }
+    trains.sort((a, b) => {
+        const timeA = a.arrive_time || a.start_time || '99:99';
+        const timeB = b.arrive_time || b.start_time || '99:99';
+        return timeA.localeCompare(timeB) || a.train_code.localeCompare(b.train_code);
+    });
+    return trains;
+}
+
+// 站站时刻表：复用 12306 余票查询（不按余票过滤），补充始发/终到站与跨日到达日期
+async function queryStationPairTimetable(
+    date: string,
+    fromStation: StationData,
+    toStation: StationData
+): Promise<TimetablePairTrain[]> {
+    const queryPath = await getTicketQueryPath();
+    const cookies = await getCookies();
+    const params = new URLSearchParams({
+        'leftTicketDTO.train_date': date,
+        'leftTicketDTO.from_station': fromStation.station_code,
+        'leftTicketDTO.to_station': toStation.station_code,
+        purpose_codes: 'ADULT',
+    });
+    const queryUrl = `${API_BASE}/otn/${queryPath}`;
+    const response = await fetchJson<LeftTicketsQueryResponse>(queryUrl, params, {
+        Cookie: formatCookies(cookies),
+    });
+    const rawResult = response?.data?.result;
+    if (!Array.isArray(rawResult)) {
+        const msg =
+            response?.data?.msg ||
+            response?.messages ||
+            (typeof response?.data === 'string' ? response.data : '');
+        throw new Error(`获取时刻表失败${msg ? '：' + msg : ''}`);
+    }
+    const map = response.data?.map || {};
+    const ticketsData = parseTicketsData(rawResult);
+    const trains: TimetablePairTrain[] = [];
+    const seen = new Set<string>();
+    const fromName = cleanStationName(fromStation.station_name);
+    const toName = cleanStationName(toStation.station_name);
+    for (const ticket of ticketsData) {
+        const trainCode = String(ticket.station_train_code || '').trim();
+        if (!trainCode) continue;
+        const startTime = normalizeClockTime(ticket.start_time);
+        const arriveTime = normalizeClockTime(ticket.arrive_time);
+        if (!startTime || !arriveTime) continue;
+        let lishi = normalizeDurationText(ticket.lishi);
+        if (!lishi) {
+            const [sh, sm] = startTime.split(':').map((x) => parseInt(x, 10));
+            const [ah, am] = arriveTime.split(':').map((x) => parseInt(x, 10));
+            let diff = ah * 60 + am - (sh * 60 + sm);
+            if (diff < 0) diff += 24 * 60;
+            lishi = minutesToHhmm(diff);
+        }
+        const originCode = String(ticket.start_station_telecode || '').trim().toUpperCase();
+        const destinationCode = String(ticket.end_station_telecode || '').trim().toUpperCase();
+        const originStation =
+            cleanStationName(map[originCode]) ||
+            cleanStationName(resolveStation(originCode)?.station_name) ||
+            originCode;
+        const destinationStation =
+            cleanStationName(map[destinationCode]) ||
+            cleanStationName(resolveStation(destinationCode)?.station_name) ||
+            destinationCode;
+        const { arrive_date } = computeDates(
+            date.replaceAll('-', ''),
+            startTime,
+            lishi,
+            date
+        );
+        const trainNo = String(ticket.train_no || '').trim();
+        const key = `${trainCode}|${trainNo}|${startTime}|${arriveTime}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        trains.push({
+            train_code: trainCode,
+            train_no: trainNo,
+            from_station: fromName,
+            from_station_code: fromStation.station_code,
+            to_station: toName,
+            to_station_code: toStation.station_code,
+            origin_station: originStation,
+            destination_station: destinationStation,
+            start_date: date,
+            start_time: startTime,
+            arrive_date,
+            arrive_time: arriveTime,
+            lishi,
+        });
+    }
+    trains.sort(
+        (a, b) =>
+            `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`) ||
+            a.lishi.localeCompare(b.lishi) ||
+            a.train_code.localeCompare(b.train_code)
+    );
+    return trains;
+}
+
+export type TimetableQueryInput = {
+    mode?: string;
+    date: string;
+    trainCode?: string;
+    station?: string;
+    from?: string;
+    to?: string;
+};
+
+export async function queryTimetable(q: TimetableQueryInput) {
+    const mode = String(q.mode || 'train');
+    if (!['train', 'station', 'stationPair'].includes(mode)) {
+        throw new Error('查询方式无效');
+    }
+    const date = String(q.date || '').trim();
+    if (!isValidDateStr(date)) throw new Error('日期格式应为 yyyy-MM-dd');
+    const today = getTodayShanghai();
+    if (date < today) throw new Error('查询日期不能早于今天');
+    if (date > addDays(today, 14)) throw new Error('查询日期超出预售期（最多可查 15 天内）');
+    if (mode === 'train') {
+        const result = await queryRouteStations(String(q.trainCode || ''), date);
+        return { mode, ...result };
+    }
+    if (mode === 'station') {
+        const station = resolveStation(String(q.station || '').trim());
+        if (!station) {
+            throw new Error(q.station ? `未找到车站：${q.station}` : '请选择车站');
+        }
+        const trains = await queryStationTimetable(date, station);
+        return {
+            mode,
+            date,
+            station: toSummary(station),
+            total: trains.length,
+            trains,
+        };
+    }
+    const from = resolveStation(String(q.from || '').trim());
+    if (!from) throw new Error(q.from ? `未找到出发站：${q.from}` : '请选择出发站');
+    const to = resolveStation(String(q.to || '').trim());
+    if (!to) throw new Error(q.to ? `未找到到达站：${q.to}` : '请选择到达站');
+    if (from.station_code === to.station_code) throw new Error('出发站和到达站不能相同');
+    const trains = await queryStationPairTimetable(date, from, to);
+    return {
+        mode,
+        date,
+        from: toSummary(from),
+        to: toSummary(to),
+        total: trains.length,
+        trains,
     };
 }
 

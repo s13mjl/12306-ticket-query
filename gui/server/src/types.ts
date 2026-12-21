@@ -79,6 +79,36 @@ export type RouteStationInfo = {
     arrive_day_str: string;
 };
 
+export type TimetableStationTrain = {
+    train_code: string;
+    train_no: string;
+    train_class_name: string;
+    origin_station: string;
+    destination_station: string;
+    arrive_time: string;
+    start_time: string;
+    is_origin: boolean;
+    is_terminal: boolean;
+    stopover_minutes: number | null;
+    platform: string;
+};
+
+export type TimetablePairTrain = {
+    train_code: string;
+    train_no: string;
+    from_station: string;
+    from_station_code: string;
+    to_station: string;
+    to_station_code: string;
+    origin_station: string;
+    destination_station: string;
+    start_date: string;
+    start_time: string;
+    arrive_date: string;
+    arrive_time: string;
+    lishi: string;
+};
+
 export type StationRef = {
     code: string;
     name: string;

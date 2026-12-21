@@ -11,6 +11,7 @@ import {
     queryPriceCalendar,
     queryRouteStations,
     queryTickets,
+    queryTimetable,
 } from './api12306.js';
 import {
     checkTaskNow,
@@ -289,6 +290,19 @@ async function handleApi(
     if (path === '/api/route-stations' && method === 'POST') {
         const body = await readJsonBody(req);
         const result = await queryRouteStations(body.trainCode, body.date);
+        sendOk(res, result);
+        return true;
+    }
+    if (path === '/api/timetable' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await queryTimetable({
+            mode: body.mode,
+            date: body.date,
+            trainCode: body.trainCode,
+            station: body.station,
+            from: body.from,
+            to: body.to,
+        });
         sendOk(res, result);
         return true;
     }
