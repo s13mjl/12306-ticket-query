@@ -118,6 +118,14 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .ms-option input{accent-color:var(--brand);margin:0}
 .ms-option.checked{color:var(--brand);font-weight:600;background:var(--brand-soft)}
 .ms-divider{height:1px;background:var(--border);margin:4px 0}
+.route-fav-pop{position:fixed;z-index:560;width:252px;max-height:320px;overflow-y:auto;background:var(--surface);border:1px solid var(--border-strong);border-radius:7px;box-shadow:var(--shadow);padding:5px}
+.rfp-title{font-size:11px;color:var(--muted);font-weight:600;padding:3px 7px 5px}
+.rfp-list{display:flex;flex-direction:column;gap:2px}
+.rfp-item{display:flex;flex-direction:column;align-items:flex-start;gap:1px;width:100%;border:0;background:transparent;color:var(--text);padding:6px 8px;border-radius:5px;cursor:pointer;text-align:left;font-family:inherit}
+.rfp-item:hover{background:var(--brand-soft)}
+.rfp-route{font-size:12.5px;font-weight:600}
+.rfp-codes{font-size:11px;color:var(--muted);letter-spacing:.2px}
+.rfp-empty{padding:6px 8px 8px;color:var(--muted);font-size:12px;line-height:1.65}
 .density{display:flex;border:1px solid var(--border);border-radius:5px;overflow:hidden}
 .density button{border:0;background:var(--surface);color:var(--muted);padding:3px 8px;font-size:12px;cursor:pointer}
 .density button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}

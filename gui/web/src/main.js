@@ -2,6 +2,7 @@ import { APP_TOKEN, api } from './api.js';
 import { emit, on, refreshMonitors, saveSettings, state } from './state.js';
 import { openSettingsModal } from './settings.js';
 import { closeActiveTimePicker } from './time-picker.js';
+import { closeActiveRouteFavoritesMenu } from './route-favorites.js';
 import {
     esc,
     playBeep,
@@ -70,6 +71,7 @@ function switchTab(tab, params = {}) {
     currentTab = tab;
     state.activeTab = tab;
     closeActiveTimePicker();
+    closeActiveRouteFavoritesMenu();
     navEl.querySelectorAll('button[data-tab]').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.tab === tab);
     });

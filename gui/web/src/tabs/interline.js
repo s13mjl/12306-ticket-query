@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
 import { enhanceTimeInputs } from '../time-picker.js';
+import { openRouteFavoritesMenu } from '../route-favorites.js';
 import {
     buildBuyUrl,
     downloadExportFile,
@@ -474,6 +475,13 @@ export function render(container, context) {
     favBtn.className = 'btn';
     favBtn.textContent = '收藏路线';
     querybar.appendChild(favBtn);
+
+    const myFavBtn = document.createElement('button');
+    myFavBtn.type = 'button';
+    myFavBtn.className = 'btn';
+    myFavBtn.textContent = '我的收藏';
+    myFavBtn.title = '从收藏的路线中一键填入出发/到达站';
+    querybar.appendChild(myFavBtn);
     rootEl.appendChild(querybar);
 
     swapBtn.addEventListener('click', () => {
@@ -499,6 +507,19 @@ export function render(container, context) {
         } catch (error) {
             toast(error.message, 'error');
         }
+    });
+    myFavBtn.addEventListener('click', () => {
+        openRouteFavoritesMenu(myFavBtn, (route) => {
+            I.fromPicker.setValue(route.from);
+            I.toPicker.setValue(route.to);
+            I.from = route.from;
+            I.to = route.to;
+            if (I.middlePicker.getValue()) {
+                I.middlePicker.setValue(null);
+                I.middle = null;
+            }
+            toast(`已填入收藏路线：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
+        });
     });
 
     const filterbar = document.createElement('div');
