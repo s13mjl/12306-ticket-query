@@ -2,6 +2,7 @@ import type {
     InterlineInfo,
     Price,
     RouteStationInfo,
+    StationData,
     StationSummary,
     TicketInfo,
 } from './types.js';
@@ -634,6 +635,7 @@ type InterlineQueryResponse = {
               result_index?: number;
               can_query?: string;
               middleList?: any[];
+              middleStationList?: string[];
               [key: string]: any;
           };
 };
@@ -714,6 +716,7 @@ export type InterlineQueryInput = {
     to: string;
     middleStation?: string;
     showWZ?: boolean;
+    includeNoTicket?: boolean;
     trainFilterFlags?: string;
     earliestStartTime?: number;
     latestStartTime?: number;
@@ -721,6 +724,172 @@ export type InterlineQueryInput = {
     sortReverse?: boolean;
     limitedNum?: number;
 };
+
+function timeToEpochMinutes(dateStr: string, timeStr: string): number | null {
+    if (!isValidDateStr(dateStr) || !/^\d{1,2}:\d{2}$/.test(String(timeStr || ''))) return null;
+    const [hours, minutes] = String(timeStr).split(':').map((x) => parseInt(x, 10));
+    if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+    return Math.floor(Date.parse(dateStr + 'T00:00:00Z') / 60000) + hours * 60 + minutes;
+}
+
+function minutesToHhmm(totalMinutes: number): string {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
+function formatWaitMinutes(totalMinutes: number): string {
+    const hours = Math.floor(totalMinutes / 60);
+    const minutes = totalMinutes % 60;
+    if (hours > 0 && minutes > 0) return `${hours}小时${minutes}分钟`;
+    if (hours > 0) return `${hours}小时`;
+    return `${minutes}分钟`;
+}
+
+function isFullyAvailablePlan(legs: TicketInfo[]): boolean {
+    if (!legs.length) return false;
+    return legs.every((leg) =>
+        (leg.prices || []).some((price) => ticketStatusKind(price.num) === 'available')
+    );
+}
+
+function interlinePlanKey(plan: InterlineInfo): string {
+    return (plan.ticketList || [])
+        .map(
+            (leg) =>
+                `${leg.start_train_code}|${cleanStationName(leg.from_station)}|${cleanStationName(
+                    leg.to_station
+                )}|${leg.start_date}|${leg.start_time}|${leg.arrive_date}|${leg.arrive_time}`
+        )
+        .join(';');
+}
+
+// 12306 中转接口只返回每程都有票的方案；按中转城市用直达余票自行补齐“候补 / 无票”联程组合
+async function generateSoldOutInterlinePlans(params: {
+    date: string;
+    fromStation: StationData;
+    toStation: StationData;
+    hubCodes: string[];
+    showWZ: boolean;
+    restrictHubStation?: StationData | null;
+}): Promise<InterlineInfo[]> {
+    const { date, fromStation, toStation, hubCodes, showWZ, restrictHubStation } = params;
+    const generated: InterlineInfo[] = [];
+    const seenKeys = new Set<string>();
+    for (const hubCode of hubCodes.slice(0, 2)) {
+        const hubData = resolveStation(hubCode);
+        const hubName = hubData ? cleanStationName(hubData.station_name) : hubCode;
+        let firstLegs: TicketInfo[] = [];
+        let secondLegs: TicketInfo[] = [];
+        try {
+            [firstLegs, secondLegs] = await Promise.all([
+                queryTicketsRaw(
+                    date,
+                    fromStation.station_code,
+                    hubCode,
+                    cleanStationName(fromStation.station_name),
+                    hubName
+                ),
+                queryTicketsRaw(
+                    date,
+                    hubCode,
+                    toStation.station_code,
+                    hubName,
+                    cleanStationName(toStation.station_name)
+                ),
+            ]);
+        } catch {
+            continue;
+        }
+        const secondByStation = new Map<string, { leg: TicketInfo; startEpoch: number }[]>();
+        for (const leg of secondLegs) {
+            const startEpoch = timeToEpochMinutes(leg.start_date, leg.start_time);
+            if (startEpoch === null) continue;
+            const key = `${leg.from_station_telecode || ''}|${cleanStationName(leg.from_station)}`;
+            if (!secondByStation.has(key)) secondByStation.set(key, []);
+            secondByStation.get(key)!.push({ leg, startEpoch });
+        }
+        for (const list of secondByStation.values()) {
+            list.sort((a, b) => a.startEpoch - b.startEpoch);
+        }
+        for (const first of firstLegs) {
+            const firstStart = timeToEpochMinutes(first.start_date, first.start_time);
+            const firstArrive = timeToEpochMinutes(first.arrive_date, first.arrive_time);
+            if (firstStart === null || firstArrive === null) continue;
+            if (restrictHubStation) {
+                const codeA = String(first.to_station_telecode || '').toUpperCase();
+                const codeB = String(restrictHubStation.station_code || '').toUpperCase();
+                const sameCode = codeA && codeB && codeA === codeB;
+                const sameName =
+                    cleanStationName(first.to_station) === cleanStationName(restrictHubStation.station_name);
+                if (!sameCode && !sameName) continue;
+            }
+            const stationKey = `${first.to_station_telecode || ''}|${cleanStationName(first.to_station)}`;
+            const candidates = secondByStation.get(stationKey);
+            if (!candidates || !candidates.length) continue;
+            for (const { leg: second, startEpoch: secondStart } of candidates) {
+                const wait = secondStart - firstArrive;
+                if (wait < 30 || wait > 6 * 60) continue;
+                const secondArrive = timeToEpochMinutes(second.arrive_date, second.arrive_time);
+                if (secondArrive === null || secondArrive <= secondStart) continue;
+                const legs = [first, second];
+                // 官方接口已覆盖全有票方案，这里只补充含无票/候补程的方案
+                if (isFullyAvailablePlan(legs)) continue;
+                if (!showWZ) {
+                    const requiresNoSeatOnly = legs.some((leg) => {
+                        const availableSeats = (leg.prices || []).filter(
+                            (price) => ticketStatusKind(price.num) === 'available'
+                        );
+                        return (
+                            availableSeats.length > 0 &&
+                            availableSeats.every(
+                                (price) => price.seat_name === '无座' || price.seat_type_code === 'W'
+                            )
+                        );
+                    });
+                    if (requiresNoSeatOnly) continue;
+                }
+                const totalMinutes = secondArrive - firstStart;
+                if (totalMinutes <= 0) continue;
+                const plan: InterlineInfo = {
+                    lishi: minutesToHhmm(totalMinutes),
+                    start_time: first.start_time,
+                    start_date: first.start_date || date,
+                    middle_date: second.start_date,
+                    arrive_date: second.arrive_date,
+                    arrive_time: second.arrive_time,
+                    from_station_code: first.from_station_telecode || fromStation.station_code,
+                    from_station_name: first.from_station,
+                    middle_station_code: first.to_station_telecode || '',
+                    middle_station_name: first.to_station,
+                    end_station_code: second.to_station_telecode || toStation.station_code,
+                    end_station_name: second.to_station,
+                    start_train_code: first.start_train_code,
+                    first_train_no: first.train_no,
+                    second_train_no: second.train_no,
+                    train_count: 2,
+                    ticketList: legs,
+                    same_station: true,
+                    same_train: first.train_no === second.train_no,
+                    wait_time: formatWaitMinutes(wait),
+                };
+                const key = interlinePlanKey(plan);
+                if (seenKeys.has(key)) continue;
+                seenKeys.add(key);
+                generated.push(plan);
+                if (generated.length >= 120) break;
+            }
+            if (generated.length >= 120) break;
+        }
+        if (generated.length >= 120) break;
+    }
+    generated.sort(
+        (a, b) =>
+            `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`) ||
+            String(a.lishi).localeCompare(String(b.lishi))
+    );
+    return generated.slice(0, 60);
+}
 
 export async function queryInterline(q: InterlineQueryInput) {
     const date = String(q.date || '').trim();
@@ -753,6 +922,7 @@ export async function queryInterline(q: InterlineQueryInput) {
         channel: 'E',
     });
     let interlineData: any[] = [];
+    let hubStationCodes: string[] = [];
     let pages = 0;
     while (interlineData.length < limitedNum && pages < 10) {
         pages++;
@@ -766,20 +936,80 @@ export async function queryInterline(q: InterlineQueryInput) {
         }
         const list = response?.data?.middleList || [];
         interlineData = interlineData.concat(list);
+        if (Array.isArray(response?.data?.middleStationList)) {
+            hubStationCodes = hubStationCodes.concat(response.data.middleStationList);
+        }
         if (!list.length || response?.data?.can_query === 'N') break;
         params.set('result_index', String(response?.data?.result_index ?? 0));
         if (pages < 10 && interlineData.length < limitedNum) await sleep(100);
     }
     const plansRaw = parseInterlinesInfo(interlineData, date);
-    const plans = filterTicketsInfo<InterlineInfo>(
+    let combined = filterTicketsInfo<InterlineInfo>(
         plansRaw,
         flags,
         q.earliestStartTime ?? 0,
         q.latestStartTime ?? 24,
         q.sortFlag || '',
         Boolean(q.sortReverse),
-        limitedNum
+        0
     );
+    if (q.includeNoTicket !== false) {
+        try {
+            let hubCodes: string[] = [];
+            if (middleStation) {
+                hubCodes = [middleStation.station_code];
+            } else {
+                const hubByCity = new Map<string, string>();
+                for (const entry of hubStationCodes) {
+                    const code = String(entry).split('#')[0].trim().toUpperCase();
+                    if (!code) continue;
+                    const station = resolveStation(code);
+                    if (!station) continue;
+                    const city = (station.city || '').trim();
+                    if (city && (city === fromStation.city || city === toStation.city)) continue;
+                    if (!hubByCity.has(city || code)) hubByCity.set(city || code, station.station_code);
+                }
+                hubCodes = Array.from(hubByCity.values());
+            }
+            if (hubCodes.length) {
+                const generated = await generateSoldOutInterlinePlans({
+                    date,
+                    fromStation,
+                    toStation,
+                    hubCodes,
+                    showWZ: Boolean(q.showWZ),
+                    restrictHubStation: middleStation,
+                });
+                const filteredGenerated = filterTicketsInfo<InterlineInfo>(
+                    generated,
+                    flags,
+                    q.earliestStartTime ?? 0,
+                    q.latestStartTime ?? 24,
+                    q.sortFlag || '',
+                    Boolean(q.sortReverse),
+                    0
+                );
+                const seen = new Set(combined.map(interlinePlanKey));
+                for (const plan of filteredGenerated) {
+                    const key = interlinePlanKey(plan);
+                    if (seen.has(key)) continue;
+                    seen.add(key);
+                    combined.push(plan);
+                }
+            }
+        } catch (error) {
+            console.error(
+                '生成无票中转方案失败（仅返回 12306 官方方案）：',
+                error instanceof Error ? error.message : error
+            );
+        }
+    }
+    combined.sort(
+        (a, b) =>
+            `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`) ||
+            String(a.lishi).localeCompare(String(b.lishi))
+    );
+    const plans = combined.slice(0, limitedNum);
     return {
         date,
         from: toSummary(fromStation),
@@ -1225,6 +1455,7 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                 to: toStation.station_code,
                 middleStation: middleStation?.station_code || '',
                 showWZ,
+                includeNoTicket: false,
                 limitedNum,
             });
             const day = summarizeInterlineCalendarDay(date, result.plans);

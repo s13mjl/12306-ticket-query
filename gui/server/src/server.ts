@@ -275,6 +275,7 @@ async function handleApi(
             to: body.to,
             middleStation: body.middleStation || '',
             showWZ: Boolean(body.showWZ),
+            includeNoTicket: body.includeNoTicket !== false,
             trainFilterFlags: body.trainFilterFlags || '',
             earliestStartTime: body.earliestStartTime ?? 0,
             latestStartTime: body.latestStartTime ?? 24,

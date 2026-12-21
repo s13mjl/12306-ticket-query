@@ -46,6 +46,7 @@ const I = {
         startTo: '',
         arriveFrom: '',
         arriveTo: '',
+        onlyAvailable: false,
         strictFrom: true,
         strictTo: true,
         keywords: [],
@@ -113,6 +114,12 @@ function isSameStation(ticketName, ticketCode, stationRef) {
     return normalize(ticketName) === normalize(stationRef.name);
 }
 
+function planHasAvailableTickets(plan) {
+    const legs = plan.ticketList || [];
+    if (!legs.length) return false;
+    return legs.every((leg) => (leg.prices || []).some((price) => seatInfo(price.num).available));
+}
+
 function getFilteredPlans() {
     if (!I.results) return [];
     const f = I.filters;
@@ -126,6 +133,7 @@ function getFilteredPlans() {
         if (hour < slot.from || hour >= slot.to) return false;
         if (!matchesClockRange(plan.start_time, f.startFrom, f.startTo)) return false;
         if (!matchesClockRange(plan.arrive_time, f.arriveFrom, f.arriveTo)) return false;
+        if (f.onlyAvailable && !planHasAvailableTickets(plan)) return false;
         if (I.meta) {
             const legs = plan.ticketList || [];
             const firstLeg = legs[0] || {};
@@ -487,6 +495,8 @@ function updateFilterControls() {
         const key = btn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
         btn.classList.toggle('on', Boolean(I.filters[key]));
     });
+    const onlyAvailableCb = bar.querySelector('[data-only-available]');
+    if (onlyAvailableCb) onlyAvailableCb.checked = Boolean(I.filters.onlyAvailable);
     updateKeywordTrigger();
     const sortSel = bar.querySelector('[data-sort]');
     if (sortSel) sortSel.value = I.filters.sort;
@@ -752,6 +762,7 @@ export function render(container, context) {
         <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-to aria-label="到达时间止" title="点击选择或输入 HH:mm">
         <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
       </div>
+      <label class="toglabel" title="只保留每一程都有余票的中转方案；默认不勾选时不按余票筛选"><input type="checkbox" data-only-available>只看有票</label>
       <div class="fgroup strict-group" title="严格匹配站点：只保留第一程出发站 / 最后一程到达站与所选站点完全一致的中转方案，过滤同城附近车站；两个都取消则不限制">
         <span class="lbl">严格筛选</span>
         <button type="button" class="tog" data-strict="from">出发</button>
@@ -818,6 +829,11 @@ export function render(container, context) {
             renderTable();
             renderStatus();
         }
+    });
+    filterbar.querySelector('[data-only-available]').addEventListener('change', (e) => {
+        I.filters.onlyAvailable = e.target.checked;
+        renderTable();
+        renderStatus();
     });
     const timeBindings = [
         ['[data-start-from]', 'startFrom'],
