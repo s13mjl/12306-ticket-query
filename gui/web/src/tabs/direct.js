@@ -52,7 +52,7 @@ const S = {
         strictTo: true,
         onlyAvailable: false,
         seats: [],
-        keyword: '',
+        keywords: [],
         sort: 'startTime-asc',
     },
     calendar: { signature: '', loading: false, days: [], meta: null, error: null },
@@ -108,6 +108,12 @@ function seatFilterDisplay(seats) {
     const labels = SEAT_FILTER_OPTIONS.filter((o) => seats.includes(o.value)).map((o) => o.short);
     if (labels.length <= 2) return labels.join(' + ');
     return `${labels[0]} 等 ${labels.length} 项`;
+}
+
+function keywordFilterDisplay(values) {
+    if (!values || !values.length) return '车次 / 标签';
+    if (values.length <= 2) return values.join(' + ');
+    return `${values[0]} 等 ${values.length} 项`;
 }
 
 const SLEEPER_NAMES = ['软卧', '硬卧', '动卧', '高级软卧', '高级动卧', '一等卧', '二等卧'];
@@ -180,19 +186,11 @@ function getFilteredTickets() {
         }
         if (f.onlyAvailable && !(ticket.prices || []).some((p) => seatInfo(p.num).available)) return false;
         if (!matchesSeatFilter(ticket, f.seats)) return false;
-        if (f.keyword) {
-            const kw = f.keyword.trim().toLowerCase();
-            if (kw) {
-                const hay = [
-                    ticket.start_train_code,
-                    ticket.from_station,
-                    ticket.to_station,
-                    ...tags,
-                ]
-                    .join(' ')
-                    .toLowerCase();
-                if (!hay.includes(kw)) return false;
-            }
+        if (f.keywords.length) {
+            const matchesKeyword = f.keywords.some(
+                (value) => ticket.start_train_code === value || tags.includes(value)
+            );
+            if (!matchesKeyword) return false;
         }
         return true;
     });
@@ -411,6 +409,7 @@ function detailHtml(ticket, span) {
 function renderTable() {
     const box = S.els.table;
     if (!box) return;
+    renderKeywordOptions();
     const boxWrap = box;
     if (S.error) {
         boxWrap.innerHTML = `<div class="error-box">${esc(S.error)}</div>`;
@@ -524,6 +523,86 @@ function renderStatus() {
       </div>`;
 }
 
+function keywordOptionsFromResults() {
+    const trains = [];
+    const tags = [];
+    const seenTrains = new Set();
+    const seenTags = new Set();
+    for (const ticket of S.results || []) {
+        const code = ticket.start_train_code;
+        if (code && !seenTrains.has(code)) {
+            seenTrains.add(code);
+            trains.push(code);
+        }
+        for (const tag of ticket.dw_flag || []) {
+            if (tag && !seenTags.has(tag)) {
+                seenTags.add(tag);
+                tags.push(tag);
+            }
+        }
+    }
+    return { trains, tags };
+}
+
+function updateKeywordTrigger() {
+    const multi = S.els.filterbar?.querySelector('[data-keyword-multi]');
+    if (!multi) return;
+    const values = S.filters.keywords || [];
+    const valueEl = multi.querySelector('[data-keyword-value]');
+    const trigger = multi.querySelector('[data-keyword-trigger]');
+    if (valueEl) valueEl.textContent = keywordFilterDisplay(values);
+    if (trigger) {
+        trigger.classList.toggle('active', values.length > 0);
+        trigger.title = values.length
+            ? `已选：${values.join('、')}（点击修改）`
+            : '从当前查询结果中选择车次或标签（可多选）';
+    }
+}
+
+function renderKeywordOptions() {
+    const multi = S.els.filterbar?.querySelector('[data-keyword-multi]');
+    if (!multi) return;
+    const box = multi.querySelector('[data-keyword-options]');
+    if (!box) return;
+    if (multi.dataset.optionsSignature !== keywordSignature()) {
+        const { trains, tags } = keywordOptionsFromResults();
+        const selected = new Set(S.filters.keywords || []);
+        if (!trains.length && !tags.length) {
+            box.innerHTML = `<div class="ms-empty">${S.results ? '当前查询结果为空，没有可选车次或标签' : '查询后可从结果中选择车次或标签'}</div>`;
+        } else {
+            const renderOptions = (items) =>
+                items
+                    .map(
+                        (value) =>
+                            `<label class="ms-option ${selected.has(value) ? 'checked' : ''}"><input type="checkbox" data-keyword-option value="${esc(value)}" ${selected.has(value) ? 'checked' : ''}><span>${esc(value)}</span></label>`
+                    )
+                    .join('');
+            box.innerHTML = `${
+                trains.length
+                    ? `<div class="ms-group-title">车次（${trains.length}）</div><div class="kw-grid">${renderOptions(trains)}</div>`
+                    : ''
+            }${
+                tags.length
+                    ? `<div class="ms-group-title">标签（${tags.length}）</div><div class="kw-grid">${renderOptions(tags)}</div>`
+                    : ''
+            }`;
+        }
+        multi.dataset.optionsSignature = keywordSignature();
+    }
+    // 选中状态可能被外部参数（如收藏车次重查）改变，每次都同步勾选与高亮
+    const selected = new Set(S.filters.keywords || []);
+    box.querySelectorAll('[data-keyword-option]').forEach((checkbox) => {
+        checkbox.checked = selected.has(checkbox.value);
+        checkbox.closest('.ms-option')?.classList.toggle('checked', checkbox.checked);
+    });
+    updateKeywordTrigger();
+}
+
+function keywordSignature() {
+    const { trains, tags } = keywordOptionsFromResults();
+    return `${trains.join('|')}##${tags.join('|')}`;
+}
+
 function updateFilterControls() {
     const box = S.els.filterbar;
     if (!box) return;
@@ -564,8 +643,7 @@ function updateFilterControls() {
             optionBox.closest('.ms-option')?.classList.toggle('checked', optionBox.checked);
         });
     }
-    const kw = box.querySelector('[data-keyword]');
-    if (kw && document.activeElement !== kw) kw.value = S.filters.keyword;
+    updateKeywordTrigger();
     const sortSel = box.querySelector('[data-sort]');
     if (sortSel) sortSel.value = S.filters.sort;
     const timeBindings = [
@@ -625,7 +703,15 @@ function buildFilterBar() {
           ${SEAT_FILTER_OPTIONS.map((o) => `<label class="ms-option"><input type="checkbox" data-seat-option value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}
         </div>
       </div>
-      <input type="text" class="text-input" data-keyword placeholder="车次 / 标签关键词">
+      <div class="multi-select keyword-multi" data-keyword-multi>
+        <button type="button" class="ms-trigger keyword-trigger" data-keyword-trigger aria-haspopup="true" aria-expanded="false" title="从当前查询结果中选择车次或标签（可多选）">
+          <span class="ms-value" data-keyword-value>车次 / 标签</span>
+          <span class="ms-arrow">▾</span>
+        </button>
+        <div class="ms-menu keyword-menu" data-keyword-menu hidden>
+          <div data-keyword-options><div class="ms-empty">查询后可从结果中选择车次或标签</div></div>
+        </div>
+      </div>
       <div class="sortbar">
         <span>排序</span>
         <select data-sort>
@@ -757,13 +843,41 @@ function buildFilterBar() {
             renderStatus();
         });
     });
-    bar.querySelector('[data-keyword]').addEventListener('input', (e) => {
-        clearTimeout(S.keywordTimer);
-        S.keywordTimer = setTimeout(() => {
-            S.filters.keyword = e.target.value;
-            renderTable();
-            renderStatus();
-        }, 160);
+    const keywordMulti = bar.querySelector('[data-keyword-multi]');
+    const keywordTrigger = keywordMulti.querySelector('[data-keyword-trigger]');
+    const keywordMenu = keywordMulti.querySelector('[data-keyword-menu]');
+    const onKeywordDocDown = (event) => {
+        if (!keywordMulti.contains(event.target)) closeKeywordMenu();
+    };
+    const onKeywordKeyDown = (event) => {
+        if (event.key === 'Escape') {
+            closeKeywordMenu();
+            keywordTrigger.focus();
+        }
+    };
+    function closeKeywordMenu() {
+        if (keywordMenu.hidden) return;
+        keywordMenu.hidden = true;
+        keywordTrigger.setAttribute('aria-expanded', 'false');
+        document.removeEventListener('mousedown', onKeywordDocDown, true);
+        document.removeEventListener('keydown', onKeywordKeyDown);
+    }
+    function openKeywordMenu() {
+        keywordMenu.hidden = false;
+        keywordTrigger.setAttribute('aria-expanded', 'true');
+        document.addEventListener('mousedown', onKeywordDocDown, true);
+        document.addEventListener('keydown', onKeywordKeyDown);
+    }
+    keywordTrigger.addEventListener('click', () => {
+        if (keywordMenu.hidden) openKeywordMenu();
+        else closeKeywordMenu();
+    });
+    keywordMulti.querySelector('[data-keyword-options]').addEventListener('change', (event) => {
+        if (!event.target.matches('[data-keyword-option]')) return;
+        S.filters.keywords = Array.from(keywordMulti.querySelectorAll('[data-keyword-option]:checked')).map((x) => x.value);
+        updateKeywordTrigger();
+        renderTable();
+        renderStatus();
     });
     bar.querySelector('[data-sort]').addEventListener('change', (e) => {
         S.filters.sort = e.target.value;
@@ -887,6 +1001,14 @@ async function runQuery({ recordHistory = true, auto = false } = {}) {
         if (seq !== S.querySeq) return;
         S.results = data.tickets || [];
         S.meta = { from: data.from, to: data.to, date: data.date };
+        if (!auto && S.filters.keywords.length) {
+            const available = new Set();
+            for (const ticket of S.results) {
+                available.add(ticket.start_train_code);
+                for (const tag of ticket.dw_flag || []) available.add(tag);
+            }
+            S.filters.keywords = S.filters.keywords.filter((value) => available.has(value));
+        }
         S.lastUpdated = Date.now();
         S.error = null;
         S.loading = false;
@@ -950,7 +1072,7 @@ export function render(container, context) {
         if (params.to) S.to = { code: params.to.code, name: params.to.name };
         S.date = params.date || state.today;
         if (params.keyword !== undefined) {
-            S.filters.keyword = params.keyword || '';
+            S.filters.keywords = params.keyword ? [String(params.keyword).toUpperCase()] : [];
         }
     }
     if (!S.date || S.date < state.today) S.date = state.today;
