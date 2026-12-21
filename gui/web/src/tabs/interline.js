@@ -42,6 +42,8 @@ const I = {
         startTo: '',
         arriveFrom: '',
         arriveTo: '',
+        strictFrom: true,
+        strictTo: true,
         keyword: '',
         sort: 'startTime-asc',
     },
@@ -91,6 +93,15 @@ function computeFlags(plan) {
     return set;
 }
 
+function isSameStation(ticketName, ticketCode, stationRef) {
+    if (!stationRef) return true;
+    const codeA = String(ticketCode || '').toUpperCase();
+    const codeB = String(stationRef.code || '').toUpperCase();
+    if (codeA && codeB && codeA === codeB) return true;
+    const normalize = (name) => String(name || '').replace(/\s+/g, '');
+    return normalize(ticketName) === normalize(stationRef.name);
+}
+
 function getFilteredPlans() {
     if (!I.results) return [];
     const f = I.filters;
@@ -104,6 +115,31 @@ function getFilteredPlans() {
         if (hour < slot.from || hour >= slot.to) return false;
         if (!matchesClockRange(plan.start_time, f.startFrom, f.startTo)) return false;
         if (!matchesClockRange(plan.arrive_time, f.arriveFrom, f.arriveTo)) return false;
+        if (I.meta) {
+            const legs = plan.ticketList || [];
+            const firstLeg = legs[0] || {};
+            const lastLeg = legs[legs.length - 1] || {};
+            if (
+                f.strictFrom &&
+                !isSameStation(
+                    firstLeg.from_station || plan.from_station_name,
+                    firstLeg.from_station_telecode || plan.from_station_code,
+                    I.meta.from
+                )
+            ) {
+                return false;
+            }
+            if (
+                f.strictTo &&
+                !isSameStation(
+                    lastLeg.to_station || plan.end_station_name,
+                    lastLeg.to_station_telecode || plan.end_station_code,
+                    I.meta.to
+                )
+            ) {
+                return false;
+            }
+        }
         if (f.keyword) {
             const kw = f.keyword.trim().toLowerCase();
             if (kw) {
@@ -186,7 +222,13 @@ function renderTable() {
     const filtered = getFilteredPlans();
     I.filtered = filtered;
     if (!filtered.length) {
-        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${I.results.length ? '试试放宽筛选条件或换一天查询。' : '12306 未返回相关中转余票，换个日期或路线试试。'}</div>`;
+        const strictParts = [];
+        if (I.filters.strictFrom) strictParts.push('出发');
+        if (I.filters.strictTo) strictParts.push('到达');
+        const strictHint = strictParts.length
+            ? `（当前启用了严格筛选：${strictParts.join(' + ')}，可尝试关闭它以包含附近车站）`
+            : '';
+        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${I.results.length ? `试试放宽筛选条件${esc(strictHint)}或换一天查询。` : '12306 未返回相关中转余票，换个日期或路线试试。'}</div>`;
         return;
     }
     const buyUrl = buildBuyUrl(I.meta.from.name, I.meta.from.code, I.meta.to.name, I.meta.to.code, I.date);
@@ -247,6 +289,10 @@ function updateFilterControls() {
     });
     bar.querySelectorAll('[data-slot]').forEach((btn) => {
         btn.classList.toggle('on', btn.dataset.slot === I.filters.timeSlot);
+    });
+    bar.querySelectorAll('[data-strict]').forEach((btn) => {
+        const key = btn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
+        btn.classList.toggle('on', Boolean(I.filters[key]));
     });
     const kw = bar.querySelector('[data-keyword]');
     if (kw && document.activeElement !== kw) kw.value = I.filters.keyword;
@@ -479,6 +525,11 @@ export function render(container, context) {
         <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-arrive-to aria-label="到达时间止" title="点击选择或输入 HH:mm">
         <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
       </div>
+      <div class="fgroup strict-group" title="严格匹配站点：只保留第一程出发站 / 最后一程到达站与所选站点完全一致的中转方案，过滤同城附近车站；两个都取消则不限制">
+        <span class="lbl">严格筛选</span>
+        <button type="button" class="tog" data-strict="from">出发</button>
+        <button type="button" class="tog" data-strict="to">到达</button>
+      </div>
       <input type="text" class="text-input" data-keyword placeholder="车次 / 换乘站关键词">
       <div class="sortbar">
         <span>排序</span>
@@ -508,6 +559,15 @@ export function render(container, context) {
         const slotBtn = e.target.closest('[data-slot]');
         if (slotBtn) {
             I.filters.timeSlot = slotBtn.dataset.slot;
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+            return;
+        }
+        const strictBtn = e.target.closest('[data-strict]');
+        if (strictBtn) {
+            const key = strictBtn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
+            I.filters[key] = !I.filters[key];
             updateFilterControls();
             renderTable();
             renderStatus();
