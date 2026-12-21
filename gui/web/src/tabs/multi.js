@@ -2,13 +2,25 @@ import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
 import { openRouteFavoritesMenu } from '../route-favorites.js';
-import { addDaysStr, downloadExportFile, esc, fmtTime, toCsv, toast } from '../ui.js';
+import {
+    addDaysStr,
+    downloadExportFile,
+    esc,
+    fmtTime,
+    matchesDurationRange,
+    normalizeDurationText,
+    toCsv,
+    toast,
+} from '../ui.js';
 
 let rootEl = null;
 let querySeq = 0;
 let requeryTimer = null;
 
 const DEFAULT_MIN_TRANSFER = 20;
+const DEFAULT_MAX_TRANSFER = 240;
+const MAX_TRANSFER_UPPER_LIMIT = 1440;
+const MAX_TRANSFERS_CAP = 9;
 const WARNING_THRESHOLD = 15;
 
 const SORT_OPTIONS = [
@@ -24,7 +36,13 @@ const M = {
     to: null,
     date: '',
     minTransfer: DEFAULT_MIN_TRANSFER,
+    maxTransfer: DEFAULT_MAX_TRANSFER,
     lastQueryMin: null,
+    lastQueryMax: null,
+    durationMin: '',
+    durationMax: '',
+    transfersMin: null,
+    transfersMax: null,
     results: null,
     meta: null,
     loading: false,
@@ -38,6 +56,7 @@ const M = {
     fromPicker: null,
     toPicker: null,
     minInput: null,
+    maxInput: null,
     els: {},
 };
 
@@ -45,6 +64,22 @@ function clampMinTransfer(value, fallback = DEFAULT_MIN_TRANSFER) {
     const num = Number(value);
     if (!Number.isFinite(num)) return fallback;
     return Math.min(600, Math.max(0, Math.round(num)));
+}
+
+function clampMaxTransfer(value, fallback = DEFAULT_MAX_TRANSFER) {
+    if (value === '' || value === null || value === undefined) return fallback;
+    if (String(value).trim() === '') return fallback;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(MAX_TRANSFER_UPPER_LIMIT, Math.max(0, Math.round(num)));
+}
+
+function parseTransferCount(value) {
+    if (value === '' || value === null || value === undefined) return null;
+    if (String(value).trim() === '') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return Math.min(MAX_TRANSFERS_CAP, Math.max(0, Math.round(num)));
 }
 
 function formatDuration(minutes) {
@@ -82,20 +117,30 @@ function routeStationNames(route) {
 function getVisibleRoutes() {
     const total = M.results?.routes || [];
     const query = M.filterText.trim().toLowerCase();
+    const hasDuration = Boolean(M.durationMin || M.durationMax);
     let list = total.filter((route) => {
-        if (!query) return true;
-        const values = [...routeStationNames(route)];
-        for (const leg of route.legs) {
-            values.push(
-                leg.train_code,
-                leg.origin_station,
-                leg.destination_station,
-                leg.from_station,
-                leg.to_station
-            );
+        if (query) {
+            const values = [...routeStationNames(route)];
+            for (const leg of route.legs) {
+                values.push(
+                    leg.train_code,
+                    leg.origin_station,
+                    leg.destination_station,
+                    leg.from_station,
+                    leg.to_station
+                );
+            }
+            for (const transfer of route.transfers) values.push(transfer.station);
+            if (!values.some((value) => String(value || '').toLowerCase().includes(query))) {
+                return false;
+            }
         }
-        for (const transfer of route.transfers) values.push(transfer.station);
-        return values.some((value) => String(value || '').toLowerCase().includes(query));
+        if (hasDuration && !matchesDurationRange(route.total_lishi, M.durationMin, M.durationMax)) {
+            return false;
+        }
+        if (M.transfersMin !== null && route.transfer_count < M.transfersMin) return false;
+        if (M.transfersMax !== null && route.transfer_count > M.transfersMax) return false;
+        return true;
     });
     const sort = M.sort;
     list = list.slice().sort((a, b) => {
@@ -229,19 +274,19 @@ function renderResult() {
         return;
     }
     if (!M.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择日期和出发/到达站，查找多次中转路线</div>无需赶时间，可经过多个不同中转站、最多 5 次中转；中转站不会重复，仅安排同站换乘。默认换乘时间 ≥ 20 分钟，同车换乘不受限制。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择日期和出发/到达站，查找多次中转路线</div>无需赶时间，可经过多个不同中转站、最多 5 次中转；中转站不会重复，仅安排同站换乘。默认单次换乘 ${DEFAULT_MIN_TRANSFER}–${DEFAULT_MAX_TRANSFER} 分钟，同车换乘不受限制；可按换乘时间上下限、总历时、总中转次数筛选。</div>`;
         updateResultCount();
         return;
     }
     const routes = M.results.routes || [];
     if (!routes.length) {
-        box.innerHTML = `<div class="empty"><div class="big">没有找到多次中转路线</div>可以尝试降低换乘时间下限、更换日期，或调整出发/到达站。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">没有找到多次中转路线</div>可以尝试放宽换乘时间上下限、更换日期，或调整出发/到达站。</div>`;
         updateResultCount();
         return;
     }
     const visible = getVisibleRoutes();
     if (!visible.length) {
-        box.innerHTML = `<div class="empty"><div class="big">没有符合筛选条件的路线</div>试试清空筛选关键词。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">没有符合筛选条件的路线</div>试试放宽筛选条件（关键词、总历时、总中转次数或换乘时间上下限）。</div>`;
         updateResultCount();
         return;
     }
@@ -271,24 +316,30 @@ function scheduleRequery() {
 }
 
 function maybeScheduleRequery() {
-    if (
-        M.minTransfer !== M.lastQueryMin &&
-        (M.results !== null || M.loading) &&
-        M.from &&
-        M.to
-    ) {
+    const dirty = M.minTransfer !== M.lastQueryMin || M.maxTransfer !== M.lastQueryMax;
+    if (dirty && (M.results !== null || M.loading) && M.from && M.to) {
         scheduleRequery();
     }
 }
 
-function commitMinTransfer(value, { normalizeInput = true, requery = true } = {}) {
+function syncWaitInputs() {
+    if (M.minInput) M.minInput.value = String(M.minTransfer);
+    if (M.maxInput) M.maxInput.value = String(M.maxTransfer);
+}
+
+function commitWaitBounds({ normalizeInput = true, requery = true } = {}) {
     const previous = M.minTransfer;
-    const next = clampMinTransfer(value, M.minTransfer);
-    if (normalizeInput && M.minInput) M.minInput.value = String(next);
-    M.minTransfer = next;
-    if (next > WARNING_THRESHOLD) M.warningClosed = false;
-    else if (previous > WARNING_THRESHOLD && next <= WARNING_THRESHOLD) M.warningClosed = false;
+    const nextMin = clampMinTransfer(M.minInput?.value ?? M.minTransfer, M.minTransfer);
+    const nextMax = Math.max(
+        clampMaxTransfer(M.maxInput?.value ?? M.maxTransfer, M.maxTransfer),
+        nextMin
+    );
+    M.minTransfer = nextMin;
+    M.maxTransfer = nextMax;
+    if (nextMin > WARNING_THRESHOLD) M.warningClosed = false;
+    else if (previous > WARNING_THRESHOLD && nextMin <= WARNING_THRESHOLD) M.warningClosed = false;
     updateWarning();
+    if (normalizeInput) syncWaitInputs();
     if (requery) maybeScheduleRequery();
 }
 
@@ -379,16 +430,22 @@ async function runQuery() {
         toast('查询日期超出预售期（最多可查 15 天内）', 'error');
         return;
     }
-    if (M.minInput) {
-        const normalized = clampMinTransfer(M.minInput.value, M.minTransfer);
-        M.minInput.value = String(normalized);
-        M.minTransfer = normalized;
+    if (M.minInput || M.maxInput) {
+        const normalizedMin = clampMinTransfer(M.minInput?.value ?? M.minTransfer, M.minTransfer);
+        const normalizedMax = Math.max(
+            clampMaxTransfer(M.maxInput?.value ?? M.maxTransfer, M.maxTransfer),
+            normalizedMin
+        );
+        M.minTransfer = normalizedMin;
+        M.maxTransfer = normalizedMax;
+        syncWaitInputs();
         updateWarning();
     }
     M.from = from;
     M.to = to;
     M.date = date;
     M.lastQueryMin = M.minTransfer;
+    M.lastQueryMax = M.maxTransfer;
     const seq = ++querySeq;
     M.loading = true;
     M.error = null;
@@ -404,6 +461,7 @@ async function runQuery() {
                 from: from.code,
                 to: to.code,
                 minTransferMinutes: M.minTransfer,
+                maxTransferMinutes: M.maxTransfer,
             },
         });
         if (seq !== querySeq) return;
@@ -413,6 +471,7 @@ async function runQuery() {
             to: data.to,
             date: data.date,
             minTransferMinutes: data.min_transfer_minutes,
+            maxTransferMinutes: data.max_transfer_minutes,
             maxTransfers: data.max_transfers,
         };
         M.lastUpdated = Date.now();
@@ -438,9 +497,10 @@ function renderStatus() {
     const parts = [];
     if (M.lastUpdated) parts.push(`数据更新于 ${fmtTime(M.lastUpdated)}`);
     if (M.meta) {
-        parts.push(
-            `最低换乘 ${M.meta.minTransferMinutes} 分钟 · 最多 ${M.meta.maxTransfers} 次中转`
-        );
+        const minT = M.meta.minTransferMinutes;
+        const maxT = M.meta.maxTransferMinutes ?? minT;
+        const waitText = maxT > minT ? `单次换乘 ${minT}–${maxT} 分钟` : `单次换乘 ${minT} 分钟`;
+        parts.push(`${waitText} · 最多 ${M.meta.maxTransfers} 次中转`);
     }
     if (M.results?.routes?.length) parts.push(`共 ${M.results.routes.length} 条路线`);
     status.innerHTML = `<span>${esc(parts.join(' · ') || '选择出发站、到达站和日期后查询')}</span>`;
@@ -510,10 +570,7 @@ export function render(container) {
     queryBtn.className = 'primary-btn';
     queryBtn.textContent = '查询多次中转';
     queryBtn.addEventListener('click', () => {
-        commitMinTransfer(M.minInput?.value ?? M.minTransfer, {
-            normalizeInput: true,
-            requery: false,
-        });
+        commitWaitBounds({ normalizeInput: true, requery: false });
         void runQuery();
     });
     querybar.appendChild(queryBtn);
@@ -568,12 +625,27 @@ export function render(container) {
     const filterbar = document.createElement('div');
     filterbar.className = 'filterbar';
     filterbar.innerHTML = `
-      <div class="fgroup mt-wait-group" title="同站换乘：前序列车到达至后序列车出发的最短间隔；同车换乘不受此限制">
+      <div class="fgroup mt-wait-group" title="同站换乘：前序列车到达至后序列车出发的间隔须在上下限之间（同车换乘不受限制）；修改后自动重新查询">
         <span class="lbl">换乘时间</span>
         <span class="time-range-label">≥</span>
         <input type="number" class="mt-wait-input" data-min-transfer min="0" max="600" step="1" value="${esc(M.minTransfer)}" aria-label="最低换乘时间（分钟）">
+        <span class="time-range-label">≤</span>
+        <input type="number" class="mt-wait-input" data-max-transfer min="0" max="${MAX_TRANSFER_UPPER_LIMIT}" step="1" value="${esc(M.maxTransfer)}" aria-label="最高换乘时间（分钟）">
         <span class="time-range-label">分钟</span>
-        <button type="button" class="tog" data-mt-min-reset title="恢复默认 20 分钟">默认20</button>
+        <button type="button" class="tog" data-mt-wait-reset title="恢复默认：换乘时间 ≥ ${DEFAULT_MIN_TRANSFER} 分钟且 ≤ ${DEFAULT_MAX_TRANSFER} 分钟">默认</button>
+      </div>
+      <div class="fgroup" title="按全程总历时筛选，支持 hh:mm（如 12:30）或小时数（如 12.5）；留空表示不限，含边界">
+        <span class="lbl">总历时</span>
+        <input type="text" class="duration-input" data-mt-duration-min placeholder="最短" maxlength="6" value="${esc(M.durationMin)}" aria-label="最短总历时" title="最短总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
+        <span class="time-sep">–</span>
+        <input type="text" class="duration-input" data-mt-duration-max placeholder="最长" maxlength="6" value="${esc(M.durationMax)}" aria-label="最长总历时" title="最长总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
+      </div>
+      <div class="fgroup" title="按总中转次数筛选（含边界）；留空表示不限">
+        <span class="lbl">总中转次数</span>
+        <input type="number" class="mt-count-input" data-mt-transfers-min min="0" max="${MAX_TRANSFERS_CAP}" step="1" placeholder="最少" value="${M.transfersMin ?? ''}" aria-label="最少中转次数">
+        <span class="time-sep">–</span>
+        <input type="number" class="mt-count-input" data-mt-transfers-max min="0" max="${MAX_TRANSFERS_CAP}" step="1" placeholder="最多" value="${M.transfersMax ?? ''}" aria-label="最多中转次数">
+        <span class="time-range-label">次</span>
       </div>
       <div class="fgroup">
         <span class="lbl">筛选</span>
@@ -593,6 +665,7 @@ export function render(container) {
     rootEl.appendChild(filterbar);
     M.els.filterbar = filterbar;
     M.minInput = filterbar.querySelector('[data-min-transfer]');
+    M.maxInput = filterbar.querySelector('[data-max-transfer]');
     M.els.resultHost = document.createElement('div');
     M.els.status = document.createElement('div');
     M.els.status.className = 'statusbar';
@@ -604,6 +677,7 @@ export function render(container) {
         const previous = M.minTransfer;
         const next = clampMinTransfer(raw, M.minTransfer);
         M.minTransfer = next;
+        if (M.maxTransfer < next) M.maxTransfer = next;
         if (next > WARNING_THRESHOLD) M.warningClosed = false;
         else if (previous > WARNING_THRESHOLD && next <= WARNING_THRESHOLD) {
             M.warningClosed = false;
@@ -612,7 +686,7 @@ export function render(container) {
         maybeScheduleRequery();
     });
     M.minInput.addEventListener('change', () => {
-        commitMinTransfer(M.minInput.value, { normalizeInput: true, requery: true });
+        commitWaitBounds({ normalizeInput: true, requery: true });
     });
     M.minInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
@@ -620,9 +694,79 @@ export function render(container) {
             M.minInput.blur();
         }
     });
-    filterbar.querySelector('[data-mt-min-reset]')?.addEventListener('click', () => {
-        commitMinTransfer(DEFAULT_MIN_TRANSFER, { normalizeInput: true, requery: true });
+    M.maxInput.addEventListener('input', () => {
+        if (M.maxInput.value === '') return;
+        const raw = Number(M.maxInput.value);
+        if (!Number.isFinite(raw)) return;
+        M.maxTransfer = Math.max(clampMaxTransfer(raw, M.maxTransfer), M.minTransfer);
+        maybeScheduleRequery();
     });
+    M.maxInput.addEventListener('change', () => {
+        commitWaitBounds({ normalizeInput: true, requery: true });
+    });
+    M.maxInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            M.maxInput.blur();
+        }
+    });
+    filterbar.querySelector('[data-mt-wait-reset]')?.addEventListener('click', () => {
+        M.warningClosed = false;
+        M.minTransfer = DEFAULT_MIN_TRANSFER;
+        M.maxTransfer = DEFAULT_MAX_TRANSFER;
+        syncWaitInputs();
+        updateWarning();
+        maybeScheduleRequery();
+    });
+
+    const durMinInput = filterbar.querySelector('[data-mt-duration-min]');
+    const durMaxInput = filterbar.querySelector('[data-mt-duration-max]');
+    const commitDurations = () => {
+        M.durationMin = normalizeDurationText(durMinInput.value);
+        M.durationMax = normalizeDurationText(durMaxInput.value);
+        durMinInput.value = M.durationMin;
+        durMaxInput.value = M.durationMax;
+        renderResult();
+    };
+    durMinInput.addEventListener('change', commitDurations);
+    durMaxInput.addEventListener('change', commitDurations);
+    for (const input of [durMinInput, durMaxInput]) {
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                input.blur();
+            }
+        });
+    }
+
+    const trMinInput = filterbar.querySelector('[data-mt-transfers-min]');
+    const trMaxInput = filterbar.querySelector('[data-mt-transfers-max]');
+    const commitTransferCounts = () => {
+        M.transfersMin = parseTransferCount(trMinInput.value);
+        M.transfersMax = parseTransferCount(trMaxInput.value);
+        trMinInput.value = M.transfersMin === null ? '' : String(M.transfersMin);
+        trMaxInput.value = M.transfersMax === null ? '' : String(M.transfersMax);
+        renderResult();
+    };
+    trMinInput.addEventListener('input', () => {
+        M.transfersMin = parseTransferCount(trMinInput.value);
+        renderResult();
+    });
+    trMaxInput.addEventListener('input', () => {
+        M.transfersMax = parseTransferCount(trMaxInput.value);
+        renderResult();
+    });
+    trMinInput.addEventListener('change', commitTransferCounts);
+    trMaxInput.addEventListener('change', commitTransferCounts);
+    for (const input of [trMinInput, trMaxInput]) {
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                input.blur();
+            }
+        });
+    }
+
     const filterInput = filterbar.querySelector('[data-mt-filter]');
     filterInput.addEventListener('input', () => {
         M.filterText = filterInput.value || '';

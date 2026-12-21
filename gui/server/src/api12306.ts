@@ -1932,13 +1932,14 @@ function multiIsSameTrainConnection(prev: MultiEdge, next: RawCityTrain): boolea
 function multiEdgeFeasible(
     state: MultiSearchState,
     edge: MultiEdge,
-    minTransferMinutes: number
+    minTransferMinutes: number,
+    maxTransferMinutes: number
 ): boolean {
     if (!state.legs.length) return true;
     const prev = state.legs[state.legs.length - 1];
     const wait = edge.depAbs - prev.arrAbs;
     if (multiIsSameTrainConnection(prev, edge)) return wait >= 0;
-    return wait >= minTransferMinutes;
+    return wait >= minTransferMinutes && wait <= maxTransferMinutes;
 }
 
 function multiBuildEdge(
@@ -2046,7 +2047,11 @@ export type MultiTransferQueryInput = {
     from: string;
     to: string;
     minTransferMinutes?: number;
+    maxTransferMinutes?: number;
 };
+
+const DEFAULT_MAX_TRANSFER_MINUTES = 240;
+const MAX_TRANSFER_UPPER_LIMIT = 1440;
 
 export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
     const date = String(q.date || '').trim();
@@ -2071,6 +2076,16 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
     const minTransferMinutes = Number.isFinite(rawMinTransfer)
         ? Math.min(600, Math.max(0, Math.round(rawMinTransfer)))
         : 20;
+    const rawMaxTransfer =
+        q.maxTransferMinutes === undefined ||
+        q.maxTransferMinutes === null ||
+        String(q.maxTransferMinutes).trim() === ''
+            ? DEFAULT_MAX_TRANSFER_MINUTES
+            : Number(q.maxTransferMinutes);
+    const parsedMaxTransfer = Number.isFinite(rawMaxTransfer)
+        ? Math.min(MAX_TRANSFER_UPPER_LIMIT, Math.max(0, Math.round(rawMaxTransfer)))
+        : DEFAULT_MAX_TRANSFER_MINUTES;
+    const maxTransferMinutes = Math.max(parsedMaxTransfer, minTransferMinutes);
     const originName = cleanStationName(fromStation.station_name);
     const destName = cleanStationName(toStation.station_name);
     const originCity = (fromStation.city || '').trim();
@@ -2195,7 +2210,9 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
                         )
                         .map((row) => multiBuildEdge(row, offset, date))
                         .filter((row): row is MultiEdge => Boolean(row))
-                        .filter((edge) => multiEdgeFeasible(state, edge, minTransferMinutes))
+                        .filter((edge) =>
+                            multiEdgeFeasible(state, edge, minTransferMinutes, maxTransferMinutes)
+                        )
                         .sort((a, b) => a.depAbs - b.depAbs || a.arrAbs - b.arrAbs);
                     if (!candidates.length) continue;
                     const edge = candidates[0];
@@ -2250,7 +2267,9 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
                         )
                         .map((row) => multiBuildEdge(row, offset, date))
                         .filter((row): row is MultiEdge => Boolean(row))
-                        .filter((edge) => multiEdgeFeasible(state, edge, minTransferMinutes));
+                        .filter((edge) =>
+                            multiEdgeFeasible(state, edge, minTransferMinutes, maxTransferMinutes)
+                        );
                     if (!feasible.length) continue;
                     const bestByStation = new Map<string, MultiEdge>();
                     for (const edge of feasible) {
@@ -2311,6 +2330,7 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
         from: toSummary(fromStation),
         to: toSummary(toStation),
         min_transfer_minutes: minTransferMinutes,
+        max_transfer_minutes: maxTransferMinutes,
         max_transfers: MULTI_TRANSFER_MAX_LEGS - 1,
         routes,
         query_count: ctx.queryCount,

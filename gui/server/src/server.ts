@@ -316,6 +316,7 @@ async function handleApi(
             from: body.from,
             to: body.to,
             minTransferMinutes: body.minTransferMinutes,
+            maxTransferMinutes: body.maxTransferMinutes,
         });
         sendOk(res, result);
         return true;

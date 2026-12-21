@@ -342,8 +342,9 @@ table.timetable-table.tt-station-table{min-width:1180px}
 .tt-route{white-space:normal !important;min-width:160px;max-width:250px;line-height:1.45}
 
 /* 多次中转 */
-.mt-wait-input{width:58px;height:24px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:4px;padding:0 4px;font-size:12px;text-align:center;font-variant-numeric:tabular-nums;outline:0}
-.mt-wait-input:focus{border-color:var(--brand)}
+.mt-wait-input,.mt-count-input{width:58px;height:24px;border:1px solid var(--border);background:var(--surface-2);color:var(--text);border-radius:4px;padding:0 4px;font-size:12px;text-align:center;font-variant-numeric:tabular-nums;outline:0}
+.mt-count-input{width:54px}
+.mt-wait-input:focus,.mt-count-input:focus{border-color:var(--brand)}
 .mt-card{padding:10px 12px;margin-bottom:9px}
 .mt-card .panel-head{margin-bottom:4px}
 .mt-card .stop-header{margin-bottom:0}
