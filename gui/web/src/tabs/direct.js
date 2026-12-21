@@ -48,7 +48,7 @@ const S = {
         arriveFrom: '',
         arriveTo: '',
         onlyAvailable: false,
-        seat: 'all',
+        seats: [],
         keyword: '',
         sort: 'startTime-asc',
     },
@@ -92,14 +92,20 @@ const TIME_SLOTS = [
 ];
 
 const SEAT_FILTER_OPTIONS = [
-    { value: 'all', label: '席别不限' },
-    { value: '二等座', label: '有二等座' },
-    { value: '一等座', label: '有一等座' },
-    { value: '商务座', label: '有商务座' },
-    { value: '卧铺', label: '有卧铺' },
-    { value: '硬座/软座', label: '有硬座 / 软座' },
-    { value: '无座', label: '有无座' },
+    { value: '二等座', label: '有二等座', short: '二等座' },
+    { value: '一等座', label: '有一等座', short: '一等座' },
+    { value: '商务座', label: '有商务座', short: '商务座' },
+    { value: '卧铺', label: '有卧铺', short: '卧铺' },
+    { value: '硬座/软座', label: '有硬座 / 软座', short: '硬座/软座' },
+    { value: '无座', label: '有无座', short: '无座' },
 ];
+
+function seatFilterDisplay(seats) {
+    if (!seats || !seats.length) return '席别不限';
+    const labels = SEAT_FILTER_OPTIONS.filter((o) => seats.includes(o.value)).map((o) => o.short);
+    if (labels.length <= 2) return labels.join(' + ');
+    return `${labels[0]} 等 ${labels.length} 项`;
+}
 
 const SLEEPER_NAMES = ['软卧', '硬卧', '动卧', '高级软卧', '高级动卧', '一等卧', '二等卧'];
 
@@ -114,8 +120,7 @@ function computeFlags(trainCode, tags) {
     return set;
 }
 
-function matchesSeatFilter(ticket, seatFilter) {
-    if (seatFilter === 'all') return true;
+function matchesSingleSeatFilter(ticket, seatFilter) {
     const prices = ticket.prices || [];
     if (seatFilter === '卧铺') {
         return prices.some((p) => SLEEPER_NAMES.includes(p.seat_name) && seatInfo(p.num).available);
@@ -124,6 +129,11 @@ function matchesSeatFilter(ticket, seatFilter) {
         return prices.some((p) => ['硬座', '软座'].includes(p.seat_name) && seatInfo(p.num).available);
     }
     return prices.some((p) => p.seat_name === seatFilter && seatInfo(p.num).available);
+}
+
+function matchesSeatFilter(ticket, seats) {
+    if (!seats || !seats.length) return true;
+    return seats.some((seatFilter) => matchesSingleSeatFilter(ticket, seatFilter));
 }
 
 function lowestPrice(ticket) {
@@ -149,7 +159,7 @@ function getFilteredTickets() {
         if (!matchesClockRange(ticket.start_time, f.startFrom, f.startTo)) return false;
         if (!matchesClockRange(ticket.arrive_time, f.arriveFrom, f.arriveTo)) return false;
         if (f.onlyAvailable && !(ticket.prices || []).some((p) => seatInfo(p.num).available)) return false;
-        if (!matchesSeatFilter(ticket, f.seat)) return false;
+        if (!matchesSeatFilter(ticket, f.seats)) return false;
         if (f.keyword) {
             const kw = f.keyword.trim().toLowerCase();
             if (kw) {
@@ -500,8 +510,30 @@ function updateFilterControls() {
     });
     const cb = box.querySelector('[data-only-available]');
     if (cb) cb.checked = S.filters.onlyAvailable;
-    const seatSel = box.querySelector('[data-seat-filter]');
-    if (seatSel) seatSel.value = S.filters.seat;
+    const seatMulti = box.querySelector('[data-seat-multi]');
+    if (seatMulti) {
+        const seats = S.filters.seats || [];
+        const valueEl = seatMulti.querySelector('[data-seat-value]');
+        const trigger = seatMulti.querySelector('[data-seat-trigger]');
+        const allBox = seatMulti.querySelector('[data-seat-all]');
+        if (valueEl) valueEl.textContent = seatFilterDisplay(seats);
+        if (trigger) {
+            trigger.classList.toggle('active', seats.length > 0);
+            trigger.title = seats.length
+                ? `已选：${SEAT_FILTER_OPTIONS.filter((o) => seats.includes(o.value))
+                      .map((o) => o.label)
+                      .join('、')}（点击修改）`
+                : '按席别筛选（可多选）';
+        }
+        if (allBox) {
+            allBox.checked = seats.length === 0;
+            allBox.closest('.ms-option')?.classList.toggle('checked', allBox.checked);
+        }
+        seatMulti.querySelectorAll('[data-seat-option]').forEach((optionBox) => {
+            optionBox.checked = seats.includes(optionBox.value);
+            optionBox.closest('.ms-option')?.classList.toggle('checked', optionBox.checked);
+        });
+    }
     const kw = box.querySelector('[data-keyword]');
     if (kw && document.activeElement !== kw) kw.value = S.filters.keyword;
     const sortSel = box.querySelector('[data-sort]');
@@ -547,9 +579,17 @@ function buildFilterBar() {
         <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
       </div>
       <label class="toglabel"><input type="checkbox" data-only-available>只看有票</label>
-      <select data-seat-filter title="按席别筛选">
-        ${SEAT_FILTER_OPTIONS.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join('')}
-      </select>
+      <div class="multi-select" data-seat-multi>
+        <button type="button" class="ms-trigger" data-seat-trigger aria-haspopup="true" aria-expanded="false" title="按席别筛选（可多选）">
+          <span class="ms-value" data-seat-value>席别不限</span>
+          <span class="ms-arrow">▾</span>
+        </button>
+        <div class="ms-menu" data-seat-menu hidden>
+          <label class="ms-option"><input type="checkbox" data-seat-all><span>席别不限</span></label>
+          <div class="ms-divider"></div>
+          ${SEAT_FILTER_OPTIONS.map((o) => `<label class="ms-option"><input type="checkbox" data-seat-option value="${esc(o.value)}"><span>${esc(o.label)}</span></label>`).join('')}
+        </div>
+      </div>
       <input type="text" class="text-input" data-keyword placeholder="车次 / 标签关键词">
       <div class="sortbar">
         <span>排序</span>
@@ -626,10 +666,52 @@ function buildFilterBar() {
         renderTable();
         renderStatus();
     });
-    bar.querySelector('[data-seat-filter]').addEventListener('change', (e) => {
-        S.filters.seat = e.target.value;
+    const seatMulti = bar.querySelector('[data-seat-multi]');
+    const seatTrigger = seatMulti.querySelector('[data-seat-trigger]');
+    const seatMenu = seatMulti.querySelector('[data-seat-menu]');
+    const onSeatDocDown = (event) => {
+        if (!seatMulti.contains(event.target)) closeSeatMenu();
+    };
+    const onSeatKeyDown = (event) => {
+        if (event.key === 'Escape') {
+            closeSeatMenu();
+            seatTrigger.focus();
+        }
+    };
+    function closeSeatMenu() {
+        if (seatMenu.hidden) return;
+        seatMenu.hidden = true;
+        seatTrigger.setAttribute('aria-expanded', 'false');
+        document.removeEventListener('mousedown', onSeatDocDown, true);
+        document.removeEventListener('keydown', onSeatKeyDown);
+    }
+    function openSeatMenu() {
+        seatMenu.hidden = false;
+        seatTrigger.setAttribute('aria-expanded', 'true');
+        document.addEventListener('mousedown', onSeatDocDown, true);
+        document.addEventListener('keydown', onSeatKeyDown);
+    }
+    seatTrigger.addEventListener('click', () => {
+        if (seatMenu.hidden) openSeatMenu();
+        else closeSeatMenu();
+    });
+    seatMulti.querySelector('[data-seat-all]').addEventListener('change', (e) => {
+        if (!e.target.checked) {
+            e.target.checked = true;
+            return;
+        }
+        S.filters.seats = [];
+        updateFilterControls();
         renderTable();
         renderStatus();
+    });
+    seatMulti.querySelectorAll('[data-seat-option]').forEach((optionBox) => {
+        optionBox.addEventListener('change', () => {
+            S.filters.seats = Array.from(seatMulti.querySelectorAll('[data-seat-option]:checked')).map((x) => x.value);
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+        });
     });
     bar.querySelector('[data-keyword]').addEventListener('input', (e) => {
         clearTimeout(S.keywordTimer);

@@ -104,6 +104,20 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .sortbar select,.filterbar select{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:5px;padding:4px 6px;font-size:12px}
 .filterbar .text-input{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:5px;padding:4px 7px;font-size:12px;width:130px;outline:0}
 .filterbar .text-input:focus{border-color:var(--brand)}
+.multi-select{position:relative}
+.ms-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;min-width:104px;max-width:190px;height:26px;border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:5px;padding:0 8px;font-size:12px;cursor:pointer;font-family:inherit}
+.ms-trigger:hover{background:var(--surface-2)}
+.ms-trigger.active{border-color:var(--brand);color:var(--brand);background:var(--brand-soft)}
+.ms-value{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ms-arrow{font-size:10px;color:var(--muted);flex-shrink:0}
+.ms-trigger.active .ms-arrow{color:var(--brand)}
+.ms-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:250;min-width:170px;background:var(--surface);border:1px solid var(--border-strong);border-radius:7px;box-shadow:var(--shadow);padding:4px}
+.ms-menu[hidden]{display:none}
+.ms-option{display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:4px;cursor:pointer;font-size:12.5px;white-space:nowrap;color:var(--text)}
+.ms-option:hover{background:var(--surface-2)}
+.ms-option input{accent-color:var(--brand);margin:0}
+.ms-option.checked{color:var(--brand);font-weight:600;background:var(--brand-soft)}
+.ms-divider{height:1px;background:var(--border);margin:4px 0}
 .density{display:flex;border:1px solid var(--border);border-radius:5px;overflow:hidden}
 .density button{border:0;background:var(--surface);color:var(--muted);padding:3px 8px;font-size:12px;cursor:pointer}
 .density button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
