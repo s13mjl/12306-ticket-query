@@ -45,7 +45,7 @@ const I = {
         arriveTo: '',
         strictFrom: true,
         strictTo: true,
-        keyword: '',
+        keywords: [],
         sort: 'startTime-asc',
     },
 };
@@ -80,6 +80,12 @@ function transferLabel(plan) {
     if (plan.same_train) return { text: '同车换乘', cls: 'green' };
     if (plan.same_station) return { text: '同站换乘', cls: '' };
     return { text: '换站换乘', cls: 'gold' };
+}
+
+function keywordFilterDisplay(values) {
+    if (!values || !values.length) return '车次 / 换乘站';
+    if (values.length <= 2) return values.join(' + ');
+    return `${values[0]} 等 ${values.length} 项`;
 }
 
 function computeFlags(plan) {
@@ -141,20 +147,15 @@ function getFilteredPlans() {
                 return false;
             }
         }
-        if (f.keyword) {
-            const kw = f.keyword.trim().toLowerCase();
-            if (kw) {
-                const hay = [
-                    plan.start_train_code,
-                    ...(plan.ticketList || []).map((t) => t.start_train_code),
-                    plan.from_station_name,
-                    plan.middle_station_name,
-                    plan.end_station_name,
-                ]
-                    .join(' ')
-                    .toLowerCase();
-                if (!hay.includes(kw)) return false;
-            }
+        if (f.keywords.length) {
+            const codes = [
+                plan.start_train_code,
+                ...(plan.ticketList || []).map((t) => t.start_train_code),
+            ];
+            const matchesKeyword = f.keywords.some(
+                (value) => codes.includes(value) || plan.middle_station_name === value
+            );
+            if (!matchesKeyword) return false;
         }
         return true;
     });
@@ -218,6 +219,7 @@ function planDetailHtml(plan) {
 function renderTable() {
     const box = I.els.table;
     if (!box) return;
+    renderKeywordOptions();
     if (I.error) {
         box.innerHTML = `<div class="error-box">${esc(I.error)}</div>`;
         return;
@@ -286,6 +288,86 @@ function renderStatus() {
       <div class="right"><span>导出：<button class="btn link" data-action="export-csv">CSV</button> / <button class="btn link" data-action="export-json">JSON</button></span></div>`;
 }
 
+function keywordOptionsFromResults() {
+    const trains = [];
+    const stations = [];
+    const seenTrains = new Set();
+    const seenStations = new Set();
+    for (const plan of I.results || []) {
+        const codes = [plan.start_train_code, ...(plan.ticketList || []).map((t) => t.start_train_code)];
+        for (const code of codes) {
+            if (code && !seenTrains.has(code)) {
+                seenTrains.add(code);
+                trains.push(code);
+            }
+        }
+        const station = plan.middle_station_name;
+        if (station && !seenStations.has(station)) {
+            seenStations.add(station);
+            stations.push(station);
+        }
+    }
+    return { trains, stations };
+}
+
+function keywordSignature() {
+    const { trains, stations } = keywordOptionsFromResults();
+    return `${trains.join('|')}##${stations.join('|')}`;
+}
+
+function updateKeywordTrigger() {
+    const multi = I.els.filterbar?.querySelector('[data-keyword-multi]');
+    if (!multi) return;
+    const values = I.filters.keywords || [];
+    const valueEl = multi.querySelector('[data-keyword-value]');
+    const trigger = multi.querySelector('[data-keyword-trigger]');
+    if (valueEl) valueEl.textContent = keywordFilterDisplay(values);
+    if (trigger) {
+        trigger.classList.toggle('active', values.length > 0);
+        trigger.title = values.length
+            ? `已选：${values.join('、')}（点击修改）`
+            : '从当前中转方案结果中选择车次或换乘站（可多选）';
+    }
+}
+
+function renderKeywordOptions() {
+    const multi = I.els.filterbar?.querySelector('[data-keyword-multi]');
+    if (!multi) return;
+    const box = multi.querySelector('[data-keyword-options]');
+    if (!box) return;
+    if (multi.dataset.optionsSignature !== keywordSignature()) {
+        const { trains, stations } = keywordOptionsFromResults();
+        const selected = new Set(I.filters.keywords || []);
+        if (!trains.length && !stations.length) {
+            box.innerHTML = `<div class="ms-empty">${I.results ? '当前查询结果为空，没有可选车次或换乘站' : '查询后可从结果中选择车次或换乘站'}</div>`;
+        } else {
+            const renderOptions = (items) =>
+                items
+                    .map(
+                        (value) =>
+                            `<label class="ms-option ${selected.has(value) ? 'checked' : ''}"><input type="checkbox" data-keyword-option value="${esc(value)}" ${selected.has(value) ? 'checked' : ''}><span>${esc(value)}</span></label>`
+                    )
+                    .join('');
+            box.innerHTML = `${
+                trains.length
+                    ? `<div class="ms-group-title">车次（${trains.length}）</div><div class="kw-grid">${renderOptions(trains)}</div>`
+                    : ''
+            }${
+                stations.length
+                    ? `<div class="ms-group-title">换乘站（${stations.length}）</div><div class="kw-grid">${renderOptions(stations)}</div>`
+                    : ''
+            }`;
+        }
+        multi.dataset.optionsSignature = keywordSignature();
+    }
+    const selected = new Set(I.filters.keywords || []);
+    box.querySelectorAll('[data-keyword-option]').forEach((checkbox) => {
+        checkbox.checked = selected.has(checkbox.value);
+        checkbox.closest('.ms-option')?.classList.toggle('checked', checkbox.checked);
+    });
+    updateKeywordTrigger();
+}
+
 function updateFilterControls() {
     const bar = I.els.filterbar;
     if (!bar) return;
@@ -300,8 +382,7 @@ function updateFilterControls() {
         const key = btn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
         btn.classList.toggle('on', Boolean(I.filters[key]));
     });
-    const kw = bar.querySelector('[data-keyword]');
-    if (kw && document.activeElement !== kw) kw.value = I.filters.keyword;
+    updateKeywordTrigger();
     const sortSel = bar.querySelector('[data-sort]');
     if (sortSel) sortSel.value = I.filters.sort;
     const timeBindings = [
@@ -352,6 +433,17 @@ async function runQuery({ recordHistory = true } = {}) {
         });
         I.results = data.plans || [];
         I.meta = { from: data.from, to: data.to, middle: data.middle, date: data.date };
+        if (I.filters.keywords.length) {
+            const available = new Set();
+            for (const plan of I.results) {
+                if (plan.start_train_code) available.add(plan.start_train_code);
+                for (const leg of plan.ticketList || []) {
+                    if (leg.start_train_code) available.add(leg.start_train_code);
+                }
+                if (plan.middle_station_name) available.add(plan.middle_station_name);
+            }
+            I.filters.keywords = I.filters.keywords.filter((value) => available.has(value));
+        }
         I.lastUpdated = Date.now();
         I.loading = false;
         if (recordHistory) {
@@ -558,7 +650,15 @@ export function render(container, context) {
         <button type="button" class="tog" data-strict="from">出发</button>
         <button type="button" class="tog" data-strict="to">到达</button>
       </div>
-      <input type="text" class="text-input" data-keyword placeholder="车次 / 换乘站关键词">
+      <div class="multi-select keyword-multi" data-keyword-multi>
+        <button type="button" class="ms-trigger keyword-trigger" data-keyword-trigger aria-haspopup="true" aria-expanded="false" title="从当前中转方案结果中选择车次或换乘站（可多选）">
+          <span class="ms-value" data-keyword-value>车次 / 换乘站</span>
+          <span class="ms-arrow">▾</span>
+        </button>
+        <div class="ms-menu keyword-menu" data-keyword-menu hidden>
+          <div data-keyword-options><div class="ms-empty">查询后可从结果中选择车次或换乘站</div></div>
+        </div>
+      </div>
       <div class="sortbar">
         <span>排序</span>
         <select data-sort>
@@ -625,14 +725,41 @@ export function render(container, context) {
             renderStatus();
         });
     }
-    let kwTimer = null;
-    filterbar.querySelector('[data-keyword]').addEventListener('input', (e) => {
-        clearTimeout(kwTimer);
-        kwTimer = setTimeout(() => {
-            I.filters.keyword = e.target.value;
-            renderTable();
-            renderStatus();
-        }, 150);
+    const keywordMulti = filterbar.querySelector('[data-keyword-multi]');
+    const keywordTrigger = keywordMulti.querySelector('[data-keyword-trigger]');
+    const keywordMenu = keywordMulti.querySelector('[data-keyword-menu]');
+    const onKeywordDocDown = (event) => {
+        if (!keywordMulti.contains(event.target)) closeKeywordMenu();
+    };
+    const onKeywordKeyDown = (event) => {
+        if (event.key === 'Escape') {
+            closeKeywordMenu();
+            keywordTrigger.focus();
+        }
+    };
+    function closeKeywordMenu() {
+        if (keywordMenu.hidden) return;
+        keywordMenu.hidden = true;
+        keywordTrigger.setAttribute('aria-expanded', 'false');
+        document.removeEventListener('mousedown', onKeywordDocDown, true);
+        document.removeEventListener('keydown', onKeywordKeyDown);
+    }
+    function openKeywordMenu() {
+        keywordMenu.hidden = false;
+        keywordTrigger.setAttribute('aria-expanded', 'true');
+        document.addEventListener('mousedown', onKeywordDocDown, true);
+        document.addEventListener('keydown', onKeywordKeyDown);
+    }
+    keywordTrigger.addEventListener('click', () => {
+        if (keywordMenu.hidden) openKeywordMenu();
+        else closeKeywordMenu();
+    });
+    keywordMulti.querySelector('[data-keyword-options]').addEventListener('change', (event) => {
+        if (!event.target.matches('[data-keyword-option]')) return;
+        I.filters.keywords = Array.from(keywordMulti.querySelectorAll('[data-keyword-option]:checked')).map((x) => x.value);
+        updateKeywordTrigger();
+        renderTable();
+        renderStatus();
     });
     filterbar.querySelector('[data-sort]').addEventListener('change', (e) => {
         I.filters.sort = e.target.value;
