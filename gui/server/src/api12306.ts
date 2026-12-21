@@ -1,5 +1,8 @@
 import type {
     InterlineInfo,
+    MultiTransferLeg,
+    MultiTransferRoute,
+    MultiTransferTransfer,
     Price,
     RouteStationInfo,
     StationData,
@@ -1532,18 +1535,32 @@ async function queryStationTimetable(
     return trains;
 }
 
-// 站站时刻表：复用 12306 余票查询（不按余票过滤），补充始发/终到站与跨日到达日期
-async function queryStationPairTimetable(
+type RawCityTrain = {
+    train_code: string;
+    train_no: string;
+    from_station: string;
+    from_station_code: string;
+    to_station: string;
+    to_station_code: string;
+    origin_station: string;
+    destination_station: string;
+    start_time: string;
+    arrive_time: string;
+    lishi: string;
+};
+
+// 12306 余票查询会按城市范围返回多个车站，这里保留实际上下车站，由调用方按需精确筛选
+async function queryCityTrainRows(
     date: string,
-    fromStation: StationData,
-    toStation: StationData
-): Promise<TimetablePairTrain[]> {
+    fromCode: string,
+    toCode: string
+): Promise<RawCityTrain[]> {
     const queryPath = await getTicketQueryPath();
     const cookies = await getCookies();
     const params = new URLSearchParams({
         'leftTicketDTO.train_date': date,
-        'leftTicketDTO.from_station': fromStation.station_code,
-        'leftTicketDTO.to_station': toStation.station_code,
+        'leftTicketDTO.from_station': fromCode,
+        'leftTicketDTO.to_station': toCode,
         purpose_codes: 'ADULT',
     });
     const queryUrl = `${API_BASE}/otn/${queryPath}`;
@@ -1556,14 +1573,12 @@ async function queryStationPairTimetable(
             response?.data?.msg ||
             response?.messages ||
             (typeof response?.data === 'string' ? response.data : '');
-        throw new Error(`获取时刻表失败${msg ? '：' + msg : ''}`);
+        throw new Error(`获取 12306 时刻表失败${msg ? '：' + msg : ''}`);
     }
     const map = response.data?.map || {};
     const ticketsData = parseTicketsData(rawResult);
-    const trains: TimetablePairTrain[] = [];
+    const rows: RawCityTrain[] = [];
     const seen = new Set<string>();
-    const fromName = cleanStationName(fromStation.station_name);
-    const toName = cleanStationName(toStation.station_name);
     for (const ticket of ticketsData) {
         const trainCode = String(ticket.station_train_code || '').trim();
         if (!trainCode) continue;
@@ -1578,8 +1593,19 @@ async function queryStationPairTimetable(
             if (diff < 0) diff += 24 * 60;
             lishi = minutesToHhmm(diff);
         }
+        const fromStationCode = String(ticket.from_station_telecode || '').trim().toUpperCase();
+        const toStationCode = String(ticket.to_station_telecode || '').trim().toUpperCase();
         const originCode = String(ticket.start_station_telecode || '').trim().toUpperCase();
         const destinationCode = String(ticket.end_station_telecode || '').trim().toUpperCase();
+        const actualFromName =
+            cleanStationName(map[fromStationCode]) ||
+            cleanStationName(resolveStation(fromStationCode)?.station_name) ||
+            fromStationCode;
+        const actualToName =
+            cleanStationName(map[toStationCode]) ||
+            cleanStationName(resolveStation(toStationCode)?.station_name) ||
+            toStationCode;
+        if (!actualFromName || !actualToName || actualFromName === actualToName) continue;
         const originStation =
             cleanStationName(map[originCode]) ||
             cleanStationName(resolveStation(originCode)?.station_name) ||
@@ -1588,30 +1614,64 @@ async function queryStationPairTimetable(
             cleanStationName(map[destinationCode]) ||
             cleanStationName(resolveStation(destinationCode)?.station_name) ||
             destinationCode;
-        const { arrive_date } = computeDates(
-            date.replaceAll('-', ''),
-            startTime,
-            lishi,
-            date
-        );
         const trainNo = String(ticket.train_no || '').trim();
-        const key = `${trainCode}|${trainNo}|${startTime}|${arriveTime}`;
+        const key = `${trainCode}|${trainNo}|${actualFromName}|${actualToName}|${startTime}|${arriveTime}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        trains.push({
+        rows.push({
             train_code: trainCode,
             train_no: trainNo,
-            from_station: fromName,
-            from_station_code: fromStation.station_code,
-            to_station: toName,
-            to_station_code: toStation.station_code,
+            from_station: actualFromName,
+            from_station_code: fromStationCode,
+            to_station: actualToName,
+            to_station_code: toStationCode,
             origin_station: originStation,
             destination_station: destinationStation,
-            start_date: date,
             start_time: startTime,
-            arrive_date,
             arrive_time: arriveTime,
             lishi,
+        });
+    }
+    return rows;
+}
+
+// 站站时刻表：复用 12306 余票查询（不按余票过滤），仅保留实际上/下车站与所选站名一致的车次
+async function queryStationPairTimetable(
+    date: string,
+    fromStation: StationData,
+    toStation: StationData
+): Promise<TimetablePairTrain[]> {
+    const rows = await queryCityTrainRows(date, fromStation.station_code, toStation.station_code);
+    const fromName = cleanStationName(fromStation.station_name);
+    const toName = cleanStationName(toStation.station_name);
+    const trains: TimetablePairTrain[] = [];
+    for (const row of rows) {
+        if (
+            cleanStationName(row.from_station) !== fromName ||
+            cleanStationName(row.to_station) !== toName
+        ) {
+            continue;
+        }
+        const { arrive_date } = computeDates(
+            date.replaceAll('-', ''),
+            row.start_time,
+            row.lishi,
+            date
+        );
+        trains.push({
+            train_code: row.train_code,
+            train_no: row.train_no,
+            from_station: row.from_station,
+            from_station_code: row.from_station_code,
+            to_station: row.to_station,
+            to_station_code: row.to_station_code,
+            origin_station: row.origin_station,
+            destination_station: row.destination_station,
+            start_date: date,
+            start_time: row.start_time,
+            arrive_date,
+            arrive_time: row.arrive_time,
+            lishi: row.lishi,
         });
     }
     trains.sort(
@@ -1673,6 +1733,587 @@ export async function queryTimetable(q: TimetableQueryInput) {
         to: toSummary(to),
         total: trains.length,
         trains,
+    };
+}
+
+const MULTI_TRANSFER_MAX_LEGS = 6;
+const MULTI_TRANSFER_TARGET_MIN_LEGS = 3;
+const MULTI_TRANSFER_MAX_QUERIES = 36;
+const MULTI_TRANSFER_MAX_STATES_PER_LEVEL = 24;
+const MULTI_TRANSFER_MAX_TOTAL_STATES = 160;
+const MULTI_TRANSFER_MAX_ROUTES = 40;
+const MULTI_TRANSFER_MAX_ROUTES_PER_TRANSFER = 8;
+const MULTI_TRANSFER_CACHE_TTL = 3 * 60 * 1000;
+
+const MULTI_TRANSFER_MAJOR_CITIES = new Set([
+    '北京',
+    '上海',
+    '广州',
+    '深圳',
+    '成都',
+    '重庆',
+    '西安',
+    '武汉',
+    '长沙',
+    '郑州',
+    '南京',
+    '杭州',
+    '合肥',
+    '济南',
+    '青岛',
+    '天津',
+    '石家庄',
+    '太原',
+    '沈阳',
+    '大连',
+    '长春',
+    '哈尔滨',
+    '兰州',
+    '乌鲁木齐',
+    '昆明',
+    '贵阳',
+    '南宁',
+    '福州',
+    '厦门',
+    '南昌',
+    '海口',
+    '三亚',
+    '呼和浩特',
+    '银川',
+    '西宁',
+    '佛山',
+    '东莞',
+    '珠海',
+    '惠州',
+    '香港',
+    '汕头',
+    '潮州',
+    '泉州',
+    '温州',
+    '宁波',
+    '无锡',
+    '苏州',
+    '常州',
+    '徐州',
+    '洛阳',
+    '桂林',
+]);
+
+const MULTI_TRANSFER_FALLBACK_CITIES = [
+    '广州',
+    '深圳',
+    '佛山',
+    '东莞',
+    '长沙',
+    '武汉',
+    '郑州',
+    '南京',
+    '杭州',
+    '上海',
+    '福州',
+    '厦门',
+    '南昌',
+    '汕头',
+    '潮州',
+    '桂林',
+    '昆明',
+];
+
+const multiStationScreenCache = new Map<string, { at: number; rows: any[] }>();
+const multiCityTrainCache = new Map<string, { at: number; rows: RawCityTrain[] }>();
+
+async function fetchMultiStationBoardRows(date: string, stationCode: string): Promise<any[]> {
+    const key = `${date}|${stationCode}`;
+    const cached = multiStationScreenCache.get(key);
+    if (cached && Date.now() - cached.at < MULTI_TRANSFER_CACHE_TTL) return cached.rows;
+    const form = new URLSearchParams({
+        train_start_date: date.replaceAll('-', ''),
+        train_station_code: stationCode,
+    });
+    const response = await fetchMobilePostForm<MobileBigScreenResponse>(
+        MOBILE_BIGSCREEN_QUERY_URL,
+        form
+    );
+    if (!response?.status) {
+        throw new Error(response?.errorMsg || '查询车站车次失败');
+    }
+    const rows = Array.isArray(response.data) ? response.data : [];
+    if (multiStationScreenCache.size > 120) multiStationScreenCache.clear();
+    multiStationScreenCache.set(key, { at: Date.now(), rows });
+    return rows;
+}
+
+function multiCityWeights(rows: any[]): Map<string, number> {
+    const weights = new Map<string, number>();
+    for (const row of rows) {
+        for (const rawName of [row?.start_station_name, row?.end_station_name]) {
+            const name = cleanStationName(rawName);
+            if (!name) continue;
+            const station = resolveStation(name);
+            const city = (station?.city || '').trim();
+            if (!city) continue;
+            weights.set(city, (weights.get(city) || 0) + 1);
+        }
+    }
+    return weights;
+}
+
+function parseDurationMinutesValue(value: string): number | null {
+    const normalized = normalizeDurationText(value);
+    if (!normalized) return null;
+    const [hours, minutes] = normalized.split(':').map((x) => parseInt(x, 10));
+    return hours * 60 + minutes;
+}
+
+type MultiEdge = RawCityTrain & {
+    start_date: string;
+    arrive_date: string;
+    depAbs: number;
+    arrAbs: number;
+    waitFromPrev: number;
+    sameTrainFromPrev: boolean;
+};
+
+type MultiSearchState = {
+    legs: MultiEdge[];
+    currentName: string;
+    currentCode: string;
+    arrivalAbs: number;
+    visited: string[];
+};
+
+type MultiSearchContext = {
+    queryCount: number;
+    successfulQueries: number;
+    lastError: Error | null;
+};
+
+async function fetchMultiCityRows(
+    date: string,
+    fromCode: string,
+    toCode: string,
+    ctx: MultiSearchContext
+): Promise<RawCityTrain[] | null> {
+    const key = `${date}|${fromCode}|${toCode}`;
+    const cached = multiCityTrainCache.get(key);
+    if (cached && Date.now() - cached.at < MULTI_TRANSFER_CACHE_TTL) return cached.rows;
+    if (ctx.queryCount >= MULTI_TRANSFER_MAX_QUERIES) return null;
+    ctx.queryCount++;
+    let lastError: Error | null = null;
+    const retryDelays = [0, 250, 600];
+    for (let attempt = 0; attempt < retryDelays.length; attempt++) {
+        try {
+            if (retryDelays[attempt] > 0) await sleep(retryDelays[attempt]);
+            const rows = await queryCityTrainRows(date, fromCode, toCode);
+            if (multiCityTrainCache.size > 320) {
+                const oldestKey = multiCityTrainCache.keys().next().value;
+                if (oldestKey) multiCityTrainCache.delete(oldestKey);
+            }
+            // 刷新缓存顺序，避免常用城市对过早被淘汰
+            multiCityTrainCache.delete(key);
+            multiCityTrainCache.set(key, { at: Date.now(), rows });
+            ctx.successfulQueries++;
+            return rows;
+        } catch (error) {
+            lastError = error instanceof Error ? error : new Error(String(error));
+        }
+    }
+    if (lastError) ctx.lastError = lastError;
+    return [];
+}
+
+function multiIsSameTrainConnection(prev: MultiEdge, next: RawCityTrain): boolean {
+    return (
+        prev.train_no === next.train_no &&
+        cleanStationName(prev.to_station) === cleanStationName(next.from_station)
+    );
+}
+
+function multiEdgeFeasible(
+    state: MultiSearchState,
+    edge: MultiEdge,
+    minTransferMinutes: number
+): boolean {
+    if (!state.legs.length) return true;
+    const prev = state.legs[state.legs.length - 1];
+    const wait = edge.depAbs - prev.arrAbs;
+    if (multiIsSameTrainConnection(prev, edge)) return wait >= 0;
+    return wait >= minTransferMinutes;
+}
+
+function multiBuildEdge(
+    raw: RawCityTrain,
+    offset: number,
+    baseDate: string
+): MultiEdge | null {
+    const depMin = (() => {
+        const clock = normalizeClockTime(raw.start_time);
+        if (!clock) return null;
+        const [h, m] = clock.split(':').map((x) => parseInt(x, 10));
+        return h * 60 + m;
+    })();
+    const lishiMin = parseDurationMinutesValue(raw.lishi);
+    if (depMin === null || lishiMin === null) return null;
+    const depAbs = offset * 1440 + depMin;
+    const arrAbs = depAbs + lishiMin;
+    return {
+        ...raw,
+        start_date: addDays(baseDate, offset),
+        arrive_date: addDays(baseDate, Math.floor(arrAbs / 1440)),
+        depAbs,
+        arrAbs,
+        waitFromPrev: 0,
+        sameTrainFromPrev: false,
+    };
+}
+
+function multiCandidateOffsets(
+    state: MultiSearchState,
+    baseDate: string,
+    minTransferMinutes: number,
+    maxDate: string
+): number[] {
+    if (!state.legs.length) return [0];
+    const baseOffset = Math.floor(state.arrivalAbs / 1440);
+    const localMinutes = state.arrivalAbs % 1440;
+    const offsets = new Set<number>([baseOffset]);
+    if (localMinutes + minTransferMinutes >= 1440) {
+        offsets.add(Math.floor((state.arrivalAbs + minTransferMinutes) / 1440));
+    }
+    if (localMinutes >= 22 * 60) offsets.add(baseOffset + 1);
+    return [...offsets]
+        .filter((offset) => offset >= 0 && offset <= 2 && addDays(baseDate, offset) <= maxDate)
+        .sort((a, b) => a - b);
+}
+
+function multiStateFromCode(state: MultiSearchState, fallbackCode = ''): string {
+    if (!state.legs.length) return state.currentCode || fallbackCode;
+    const station = resolveStation(state.currentName);
+    const city = (station?.city || '').trim();
+    const rep = city ? resolveStation(city) : null;
+    return rep?.station_code || state.currentCode || fallbackCode;
+}
+
+function multiOutputRoute(legs: MultiEdge[]): MultiTransferRoute {
+    const transfers: MultiTransferTransfer[] = [];
+    for (let i = 1; i < legs.length; i++) {
+        const prev = legs[i - 1];
+        const cur = legs[i];
+        transfers.push({
+            station: cleanStationName(cur.from_station),
+            station_code: cur.from_station_code,
+            arrive_date: prev.arrive_date,
+            arrive_time: prev.arrive_time,
+            depart_date: cur.start_date,
+            depart_time: cur.start_time,
+            wait_minutes: cur.waitFromPrev,
+            same_train: cur.sameTrainFromPrev,
+        });
+    }
+    const first = legs[0];
+    const last = legs[legs.length - 1];
+    const totalMinutes = last.arrAbs - first.depAbs;
+    return {
+        legs: legs.map((leg) => ({
+            train_code: leg.train_code,
+            train_no: leg.train_no,
+            from_station: cleanStationName(leg.from_station),
+            from_station_code: leg.from_station_code,
+            to_station: cleanStationName(leg.to_station),
+            to_station_code: leg.to_station_code,
+            origin_station: leg.origin_station,
+            destination_station: leg.destination_station,
+            start_date: leg.start_date,
+            start_time: leg.start_time,
+            arrive_date: leg.arrive_date,
+            arrive_time: leg.arrive_time,
+            lishi: leg.lishi,
+        })),
+        transfers,
+        transfer_count: transfers.length,
+        start_date: first.start_date,
+        start_time: first.start_time,
+        arrive_date: last.arrive_date,
+        arrive_time: last.arrive_time,
+        total_minutes: totalMinutes,
+        total_lishi: minutesToHhmm(totalMinutes),
+        total_wait_minutes: transfers.reduce((sum, item) => sum + item.wait_minutes, 0),
+    };
+}
+
+export type MultiTransferQueryInput = {
+    date: string;
+    from: string;
+    to: string;
+    minTransferMinutes?: number;
+};
+
+export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
+    const date = String(q.date || '').trim();
+    if (!isValidDateStr(date)) throw new Error('日期格式应为 yyyy-MM-dd');
+    const today = getTodayShanghai();
+    if (date < today) throw new Error('查询日期不能早于今天');
+    const maxDate = addDays(today, 14);
+    if (date > maxDate) throw new Error('查询日期超出预售期（最多可查 15 天内）');
+    const fromStation = resolveStation(String(q.from || '').trim());
+    if (!fromStation) throw new Error(q.from ? `未找到出发站：${q.from}` : '请选择出发站');
+    const toStation = resolveStation(String(q.to || '').trim());
+    if (!toStation) throw new Error(q.to ? `未找到到达站：${q.to}` : '请选择到达站');
+    if (fromStation.station_code === toStation.station_code) {
+        throw new Error('出发站和到达站不能相同');
+    }
+    const rawMinTransfer =
+        q.minTransferMinutes === undefined ||
+        q.minTransferMinutes === null ||
+        String(q.minTransferMinutes).trim() === ''
+            ? 20
+            : Number(q.minTransferMinutes);
+    const minTransferMinutes = Number.isFinite(rawMinTransfer)
+        ? Math.min(600, Math.max(0, Math.round(rawMinTransfer)))
+        : 20;
+    const originName = cleanStationName(fromStation.station_name);
+    const destName = cleanStationName(toStation.station_name);
+    const originCity = (fromStation.city || '').trim();
+    const destCity = (toStation.city || '').trim();
+
+    const [originScreenResult, destScreenResult] = await Promise.allSettled([
+        fetchMultiStationBoardRows(date, fromStation.station_code),
+        fetchMultiStationBoardRows(date, toStation.station_code),
+    ]);
+    const originRows =
+        originScreenResult.status === 'fulfilled' ? originScreenResult.value : [];
+    const destRows = destScreenResult.status === 'fulfilled' ? destScreenResult.value : [];
+
+    const originWeights = multiCityWeights(originRows);
+    const destWeights = multiCityWeights(destRows);
+    const originCities = [...originWeights.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(([city]) => city);
+    const destCities = [...destWeights.entries()]
+        .sort(
+            (a, b) =>
+                b[1] +
+                (MULTI_TRANSFER_MAJOR_CITIES.has(b[0]) ? 4 : 0) -
+                (a[1] + (MULTI_TRANSFER_MAJOR_CITIES.has(a[0]) ? 4 : 0))
+        )
+        .map(([city]) => city);
+
+    const hubCityOrder: string[] = [];
+    for (const city of [
+        destCity,
+        ...destCities,
+        ...originCities,
+        ...MULTI_TRANSFER_FALLBACK_CITIES,
+    ]) {
+        if (city && !hubCityOrder.includes(city)) hubCityOrder.push(city);
+    }
+    const hubReps: Array<{ city: string; rep: StationData }> = [];
+    for (const city of hubCityOrder) {
+        const rep = resolveStation(city);
+        if (!rep) continue;
+        if (hubReps.some((item) => item.rep.station_code === rep.station_code)) continue;
+        hubReps.push({ city, rep });
+    }
+    const originHubCityOrder: string[] = [];
+    for (const city of [
+        ...originCities,
+        destCity,
+        originCity,
+        ...MULTI_TRANSFER_FALLBACK_CITIES,
+    ]) {
+        if (city && !originHubCityOrder.includes(city)) originHubCityOrder.push(city);
+    }
+    const originHubReps: Array<{ city: string; rep: StationData }> = [];
+    for (const city of originHubCityOrder) {
+        const rep = resolveStation(city);
+        if (!rep) continue;
+        if (originHubReps.some((item) => item.rep.station_code === rep.station_code)) continue;
+        originHubReps.push({ city, rep });
+        if (originHubReps.length >= 4) break;
+    }
+
+    const ctx: MultiSearchContext = {
+        queryCount: 0,
+        successfulQueries: 0,
+        lastError: null,
+    };
+    const seenPaths = new Set<string>([originName]);
+    let frontier: MultiSearchState[] = [
+        {
+            legs: [],
+            currentName: originName,
+            currentCode: fromStation.station_code,
+            arrivalAbs: 0,
+            visited: [originName],
+        },
+    ];
+    const routes: MultiTransferRoute[] = [];
+    const transferCounts = new Map<number, number>();
+    let totalStates = 0;
+
+    for (
+        let depth = 0;
+        depth < MULTI_TRANSFER_MAX_LEGS &&
+        frontier.length > 0 &&
+        routes.length < MULTI_TRANSFER_MAX_ROUTES;
+        depth++
+    ) {
+        frontier.sort(
+            (a, b) => (a.legs.length ? a.arrivalAbs : 0) - (b.legs.length ? b.arrivalAbs : 0)
+        );
+        const nextFrontier: MultiSearchState[] = [];
+        for (const state of frontier) {
+            if (
+                totalStates >= MULTI_TRANSFER_MAX_TOTAL_STATES ||
+                routes.length >= MULTI_TRANSFER_MAX_ROUTES
+            ) {
+                break;
+            }
+            totalStates++;
+            const visitedSet = new Set(state.visited);
+            const fromCode = multiStateFromCode(state, fromStation.station_code);
+            const offsets = multiCandidateOffsets(state, date, minTransferMinutes, maxDate);
+
+            // 直达目的地（至少 2 次中转）
+            if (
+                state.legs.length + 1 >= MULTI_TRANSFER_TARGET_MIN_LEGS &&
+                state.legs.length + 1 <= MULTI_TRANSFER_MAX_LEGS
+            ) {
+                for (const offset of offsets) {
+                    const rows = await fetchMultiCityRows(
+                        addDays(date, offset),
+                        fromCode,
+                        toStation.station_code,
+                        ctx
+                    );
+                    if (rows === null) break;
+                    const candidates = rows
+                        .filter(
+                            (row) =>
+                                cleanStationName(row.from_station) === state.currentName &&
+                                cleanStationName(row.to_station) === destName
+                        )
+                        .map((row) => multiBuildEdge(row, offset, date))
+                        .filter((row): row is MultiEdge => Boolean(row))
+                        .filter((edge) => multiEdgeFeasible(state, edge, minTransferMinutes))
+                        .sort((a, b) => a.depAbs - b.depAbs || a.arrAbs - b.arrAbs);
+                    if (!candidates.length) continue;
+                    const edge = candidates[0];
+                    const prev = state.legs[state.legs.length - 1];
+                    const sameTrain = multiIsSameTrainConnection(prev, edge);
+                    const wait = edge.depAbs - prev.arrAbs;
+                    const legs = [
+                        ...state.legs,
+                        { ...edge, waitFromPrev: wait, sameTrainFromPrev: sameTrain },
+                    ];
+                    const pathKey = [
+                        originName,
+                        ...legs.map((leg) => cleanStationName(leg.to_station)),
+                    ].join('>');
+                    if (seenPaths.has(pathKey)) break;
+                    const transferCount = legs.length - 1;
+                    const used = transferCounts.get(transferCount) || 0;
+                    if (used < MULTI_TRANSFER_MAX_ROUTES_PER_TRANSFER) {
+                        seenPaths.add(pathKey);
+                        transferCounts.set(transferCount, used + 1);
+                        routes.push(multiOutputRoute(legs));
+                    }
+                    break;
+                }
+            }
+
+            if (state.legs.length + 1 >= MULTI_TRANSFER_MAX_LEGS) continue;
+            const currentCity =
+                (resolveStation(state.currentName)?.city || '').trim() || '';
+            const stateHubReps =
+                state.legs.length === 0
+                    ? originHubReps
+                    : hubReps.filter((item) => item.city !== currentCity).slice(0, 4);
+            for (const hub of stateHubReps) {
+                const hubCandidates: MultiEdge[] = [];
+                for (const offset of offsets) {
+                    const rows = await fetchMultiCityRows(
+                        addDays(date, offset),
+                        fromCode,
+                        hub.rep.station_code,
+                        ctx
+                    );
+                    if (rows === null) continue;
+                    const feasible = rows
+                        .filter(
+                            (row) =>
+                                cleanStationName(row.from_station) === state.currentName &&
+                                !visitedSet.has(cleanStationName(row.to_station)) &&
+                                cleanStationName(row.to_station) !== destName &&
+                                cleanStationName(row.to_station) !== originName &&
+                                cleanStationName(row.to_station) !== state.currentName
+                        )
+                        .map((row) => multiBuildEdge(row, offset, date))
+                        .filter((row): row is MultiEdge => Boolean(row))
+                        .filter((edge) => multiEdgeFeasible(state, edge, minTransferMinutes));
+                    if (!feasible.length) continue;
+                    const bestByStation = new Map<string, MultiEdge>();
+                    for (const edge of feasible) {
+                        const toName = cleanStationName(edge.to_station);
+                        const current = bestByStation.get(toName);
+                        if (!current || edge.depAbs < current.depAbs) {
+                            bestByStation.set(toName, edge);
+                        }
+                    }
+                    hubCandidates.push(...bestByStation.values());
+                }
+                hubCandidates.sort((a, b) => a.arrAbs - b.arrAbs || a.depAbs - b.depAbs);
+                for (const edge of hubCandidates.slice(0, 2)) {
+                    const prev = state.legs[state.legs.length - 1];
+                    const sameTrain = state.legs.length
+                        ? multiIsSameTrainConnection(prev, edge)
+                        : false;
+                    const wait = state.legs.length ? edge.depAbs - prev.arrAbs : 0;
+                    const legs = [
+                        ...state.legs,
+                        { ...edge, waitFromPrev: wait, sameTrainFromPrev: sameTrain },
+                    ];
+                    const pathKey = [
+                        originName,
+                        ...legs.map((leg) => cleanStationName(leg.to_station)),
+                    ].join('>');
+                    if (seenPaths.has(pathKey)) continue;
+                    seenPaths.add(pathKey);
+                    nextFrontier.push({
+                        legs,
+                        currentName: cleanStationName(edge.to_station),
+                        currentCode: edge.to_station_code,
+                        arrivalAbs: edge.arrAbs,
+                        visited: [...state.visited, cleanStationName(edge.to_station)],
+                    });
+                    if (nextFrontier.length >= MULTI_TRANSFER_MAX_STATES_PER_LEVEL) break;
+                }
+                if (nextFrontier.length >= MULTI_TRANSFER_MAX_STATES_PER_LEVEL) break;
+            }
+        }
+        frontier = nextFrontier;
+    }
+
+    if (!routes.length && ctx.successfulQueries === 0 && ctx.lastError) {
+        throw ctx.lastError;
+    }
+
+    routes.sort(
+        (a, b) =>
+            a.transfer_count - b.transfer_count ||
+            `${a.start_date} ${a.start_time}`.localeCompare(
+                `${b.start_date} ${b.start_time}`
+            ) ||
+            a.total_minutes - b.total_minutes
+    );
+    return {
+        date,
+        from: toSummary(fromStation),
+        to: toSummary(toStation),
+        min_transfer_minutes: minTransferMinutes,
+        max_transfers: MULTI_TRANSFER_MAX_LEGS - 1,
+        routes,
+        query_count: ctx.queryCount,
     };
 }
 

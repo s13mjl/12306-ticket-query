@@ -113,6 +113,46 @@ export type TimetablePairTrain = {
     lishi: string;
 };
 
+export type MultiTransferLeg = {
+    train_code: string;
+    train_no: string;
+    from_station: string;
+    from_station_code: string;
+    to_station: string;
+    to_station_code: string;
+    origin_station: string;
+    destination_station: string;
+    start_date: string;
+    start_time: string;
+    arrive_date: string;
+    arrive_time: string;
+    lishi: string;
+};
+
+export type MultiTransferTransfer = {
+    station: string;
+    station_code: string;
+    arrive_date: string;
+    arrive_time: string;
+    depart_date: string;
+    depart_time: string;
+    wait_minutes: number;
+    same_train: boolean;
+};
+
+export type MultiTransferRoute = {
+    legs: MultiTransferLeg[];
+    transfers: MultiTransferTransfer[];
+    transfer_count: number;
+    start_date: string;
+    start_time: string;
+    arrive_date: string;
+    arrive_time: string;
+    total_minutes: number;
+    total_lishi: string;
+    total_wait_minutes: number;
+};
+
 export type StationRef = {
     code: string;
     name: string;
