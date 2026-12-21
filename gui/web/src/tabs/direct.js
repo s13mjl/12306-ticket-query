@@ -47,6 +47,8 @@ const S = {
         startTo: '',
         arriveFrom: '',
         arriveTo: '',
+        strictFrom: true,
+        strictTo: true,
         onlyAvailable: false,
         seats: [],
         keyword: '',
@@ -136,6 +138,15 @@ function matchesSeatFilter(ticket, seats) {
     return seats.some((seatFilter) => matchesSingleSeatFilter(ticket, seatFilter));
 }
 
+function isSameStation(ticketName, ticketCode, stationRef) {
+    if (!stationRef) return true;
+    const codeA = String(ticketCode || '').toUpperCase();
+    const codeB = String(stationRef.code || '').toUpperCase();
+    if (codeA && codeB && codeA === codeB) return true;
+    const normalize = (name) => String(name || '').replace(/\s+/g, '');
+    return normalize(ticketName) === normalize(stationRef.name);
+}
+
 function lowestPrice(ticket) {
     const prices = (ticket.prices || []).filter((p) => Number(p.price) > 0);
     const available = prices.filter((p) => seatInfo(p.num).available);
@@ -158,6 +169,14 @@ function getFilteredTickets() {
         if (hour < slot.from || hour >= slot.to) return false;
         if (!matchesClockRange(ticket.start_time, f.startFrom, f.startTo)) return false;
         if (!matchesClockRange(ticket.arrive_time, f.arriveFrom, f.arriveTo)) return false;
+        if (S.meta) {
+            if (f.strictFrom && !isSameStation(ticket.from_station, ticket.from_station_telecode, S.meta.from)) {
+                return false;
+            }
+            if (f.strictTo && !isSameStation(ticket.to_station, ticket.to_station_telecode, S.meta.to)) {
+                return false;
+            }
+        }
         if (f.onlyAvailable && !(ticket.prices || []).some((p) => seatInfo(p.num).available)) return false;
         if (!matchesSeatFilter(ticket, f.seats)) return false;
         if (f.keyword) {
@@ -463,13 +482,19 @@ function renderTable() {
         .join('');
     const seatHeaders = seatCols.map((s) => `<th>${esc(s)}</th>`).join('');
     const density = state.settings.density === 'comfortable' ? 'comfortable' : 'dense';
+    const strictParts = [];
+    if (S.filters.strictFrom) strictParts.push('出发');
+    if (S.filters.strictTo) strictParts.push('到达');
+    const emptyHint = strictParts.length
+        ? `当前筛选条件下没有车次；若启用了严格筛选（${strictParts.join(' + ')}），可尝试关闭它来包含附近车站，或放宽其他筛选条件`
+        : '当前筛选条件下没有车次，试试放宽筛选条件';
     boxWrap.innerHTML = `<table class="grid ${density}">
         <thead><tr>
           <th>车次</th><th>出发站</th><th>发时</th><th>到达站</th><th>到时</th><th>历时</th>
           ${seatHeaders}
           <th>特色</th><th>操作</th>
         </tr></thead>
-        <tbody>${rows || `<tr><td colspan="${totalCols + 1}"><div class="empty">当前筛选条件下没有车次，试试放宽筛选条件</div></td></tr>`}</tbody>
+        <tbody>${rows || `<tr><td colspan="${totalCols + 1}"><div class="empty">${esc(emptyHint)}</div></td></tr>`}</tbody>
     </table>`;
 }
 
@@ -510,6 +535,10 @@ function updateFilterControls() {
     });
     const cb = box.querySelector('[data-only-available]');
     if (cb) cb.checked = S.filters.onlyAvailable;
+    box.querySelectorAll('[data-strict]').forEach((btn) => {
+        const key = btn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
+        btn.classList.toggle('on', Boolean(S.filters[key]));
+    });
     const seatMulti = box.querySelector('[data-seat-multi]');
     if (seatMulti) {
         const seats = S.filters.seats || [];
@@ -579,6 +608,11 @@ function buildFilterBar() {
         <button type="button" class="tog" data-clear-time title="清空精确时段筛选">清除</button>
       </div>
       <label class="toglabel"><input type="checkbox" data-only-available>只看有票</label>
+      <div class="fgroup strict-group" title="严格匹配站点：只保留出发 / 到达站与所选站点完全一致的车次，过滤同城附近车站；两个都取消则不限制">
+        <span class="lbl">严格筛选</span>
+        <button type="button" class="tog" data-strict="from">出发</button>
+        <button type="button" class="tog" data-strict="to">到达</button>
+      </div>
       <div class="multi-select" data-seat-multi>
         <button type="button" class="ms-trigger" data-seat-trigger aria-haspopup="true" aria-expanded="false" title="按席别筛选（可多选）">
           <span class="ms-value" data-seat-value>席别不限</span>
@@ -623,6 +657,15 @@ function buildFilterBar() {
         const slotBtn = e.target.closest('[data-slot]');
         if (slotBtn) {
             S.filters.timeSlot = slotBtn.dataset.slot;
+            updateFilterControls();
+            renderTable();
+            renderStatus();
+            return;
+        }
+        const strictBtn = e.target.closest('[data-strict]');
+        if (strictBtn) {
+            const key = strictBtn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
+            S.filters[key] = !S.filters[key];
             updateFilterControls();
             renderTable();
             renderStatus();
