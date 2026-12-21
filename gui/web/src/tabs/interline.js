@@ -175,13 +175,23 @@ function getFilteredPlans() {
     return list;
 }
 
-function briefSeats(ticket) {
-    const prices = (ticket.prices || []).slice(0, 6);
-    const parts = prices.map((p) => {
-        const info = seatInfo(p.num);
-        return `<span class="station">${esc(p.seat_name)}</span> <b style="font-variant-numeric:tabular-nums">${money(p.price)}</b> <span class="st ${info.kind}">${esc(info.short)}</span>`;
-    });
-    return `<div style="display:flex;flex-direction:column;gap:2px">${parts.join('') || '<span class="station">—</span>'}</div>`;
+function legCompactHtml(leg) {
+    if (!leg) return `<td><span class="station">—</span></td>`;
+    const prices = (leg.prices || []).slice(0, 8);
+    const seats = prices
+        .map((p) => {
+            const info = seatInfo(p.num);
+            return `<span class="seat-chip" title="${esc(p.seat_name)} ${esc(info.full)} ${money(p.price)}">
+                <span class="sc-name">${esc(p.seat_name)}</span>
+                <span class="sc-price">${money(p.price)}</span>
+                <span class="st ${info.kind}">${esc(info.short)}</span>
+            </span>`;
+        })
+        .join('');
+    return `<td><div class="leg-compact">
+        <div class="leg-head"><span class="leg-code">${esc(leg.start_train_code)}</span><span class="leg-time">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</span></div>
+        <div class="leg-seats">${seats || '<span class="station">—</span>'}</div>
+    </div></td>`;
 }
 
 function planDetailHtml(plan) {
@@ -239,17 +249,12 @@ function renderTable() {
             const expanded = I.expanded.has(key);
             const tr = transferLabel(plan);
             const legs = plan.ticketList || [];
-            const legCells = [0, 1]
-                .map((i) => {
-                    const leg = legs[i];
-                    if (!leg) return `<td><span class="station">—</span></td>`;
-                    return `<td><div class="code" style="font-size:13px">${esc(leg.start_train_code)}</div><div class="station">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</div>${briefSeats(leg)}</td>`;
-                })
-                .join('');
+            const legCells = [0, 1].map((i) => legCompactHtml(legs[i])).join('');
+            const dateLine = `${plan.start_date}${plan.arrive_date && plan.arrive_date !== plan.start_date ? ' → ' + esc(plan.arrive_date) : ''} · 历时 ${esc(plan.lishi)}`;
             const row = `<tr class="data-row ${expanded ? 'selected' : ''}" data-key="${esc(key)}">
-                <td><span class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</span><div class="station">${esc(plan.start_date)} 出发${plan.arrive_date && plan.arrive_date !== plan.start_date ? ' · ' + esc(plan.arrive_date) + ' 到达' : ''}</div><div class="dur" style="font-size:12px">总历时 ${esc(plan.lishi)}</div></td>
-                <td><div class="station" style="color:var(--text);font-weight:600">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div><div class="tags" style="margin-top:4px"><span class="tg ${tr.cls}">${esc(tr.text)}</span>${plan.same_station ? '' : '<span class="tg gray">需换站</span>'}</div></td>
-                <td><span class="tg ${tr.cls}">${esc(tr.text)}</span><div class="station" style="margin-top:3px">等待 ${esc(plan.wait_time || '--')}</div></td>
+                <td><div class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</div><div class="station">${dateLine}</div></td>
+                <td><div class="route-line">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div></td>
+                <td><div class="transfer-cell"><span class="tg ${tr.cls}">${esc(tr.text)}</span><span class="station">等待 ${esc(plan.wait_time || '--')}</span></div></td>
                 <td><span class="code" style="font-size:13px">${esc(legs.map((l) => l.start_train_code).join(' → '))}</span></td>
                 ${legCells}
                 <td class="ops">
@@ -260,7 +265,7 @@ function renderTable() {
             return expanded ? row + planDetailHtml(plan) : row;
         })
         .join('');
-    box.innerHTML = `<table class="grid ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}" style="min-width:1180px">
+    box.innerHTML = `<table class="grid interline-table ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}">
       <thead><tr><th>出发 / 到达</th><th>路线</th><th>换乘</th><th>车次</th><th>第一程</th><th>第二程</th><th>操作</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
