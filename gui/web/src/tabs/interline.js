@@ -297,7 +297,9 @@ function renderCalendar() {
         return;
     }
     const range = calendarRange(I.date);
-    const sig = `${I.meta.from.code}|${I.meta.to.code}|${range.start}|${range.end}`;
+    const sig = `${I.meta.from.code}|${I.meta.to.code}|${I.meta.middle?.code || ''}|${
+        I.showWZ ? '1' : '0'
+    }|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
     const days = activeSig ? I.calendar.days : [];
     const loading = I.calendar.loading || !activeSig;
@@ -326,7 +328,10 @@ function renderCalendar() {
                 else if (day.status === 'error') statusClass = 'err';
                 else statusClass = 'none';
             }
-            return `<div class="day ${date === I.date ? 'active' : ''} ${loading ? 'loading' : ''}" data-date="${date}" title="${esc(day?.error || day?.statusText || '')}">
+            const tip =
+                day?.error ||
+                [day?.statusText, day?.priceTrain].filter(Boolean).join(' · ');
+            return `<div class="day ${date === I.date ? 'active' : ''} ${loading ? 'loading' : ''}" data-date="${date}" title="${esc(tip)}">
                 <small>${shortDateCN(date)} ${esc(dayLabel(date, state.today))}</small>
                 <strong>${esc(price)}</strong>
                 <span class="${statusClass}">${esc(statusText)}</span>
@@ -338,7 +343,10 @@ function renderCalendar() {
 async function loadCalendar({ force = false } = {}) {
     if (!I.meta) return;
     const range = calendarRange(I.date);
-    const sig = `${I.meta.from.code}|${I.meta.to.code}|${range.start}|${range.end}`;
+    const middleCode = I.meta.middle?.code || '';
+    const sig = `${I.meta.from.code}|${I.meta.to.code}|${middleCode}|${
+        I.showWZ ? '1' : '0'
+    }|${range.start}|${range.end}`;
     if (!force && I.calendar.signature === sig) {
         if (I.calendar.days.length || I.calendar.loading) {
             renderCalendar();
@@ -348,13 +356,16 @@ async function loadCalendar({ force = false } = {}) {
     I.calendar = { signature: sig, loading: true, days: [], meta: null, error: null };
     renderCalendar();
     try {
-        const data = await api('/api/price-calendar', {
+        const data = await api('/api/interline-price-calendar', {
             method: 'POST',
             body: {
                 from: I.meta.from.code,
                 to: I.meta.to.code,
+                middleStation: middleCode,
+                showWZ: I.showWZ,
                 startDate: range.start,
                 endDate: range.end,
+                limitedNum: 10,
             },
         });
         if (I.calendar.signature !== sig) return;

@@ -1014,6 +1014,246 @@ export async function queryPriceCalendar(q: PriceCalendarInput) {
     };
 }
 
+const interlineCalendarCache = new Map<string, { at: number; day: CalendarDay }>();
+
+function roundPrice(value: number): number {
+    return Math.round(value * 10) / 10;
+}
+
+function minPriceOf(prices: Price[]): number | null {
+    const values = prices
+        .map((p) => Number(p.price))
+        .filter((n) => Number.isFinite(n) && n > 0);
+    if (!values.length) return null;
+    return Math.min(...values);
+}
+
+type InterlinePlanSummary = {
+    plan: InterlineInfo;
+    allAvailable: boolean;
+    availableTotal: number | null;
+    waitlistCapable: boolean;
+    waitlistTotal: number | null;
+    referencePrice: number | null;
+};
+
+// 每条中转方案：任一程都必须是同一程内可买到的席别；最低总价 = 各程最低可购价之和
+function summarizeInterlinePlan(plan: InterlineInfo): InterlinePlanSummary {
+    const legs = (plan.ticketList || []).filter(Boolean);
+    if (!legs.length) {
+        return {
+            plan,
+            allAvailable: false,
+            availableTotal: null,
+            waitlistCapable: false,
+            waitlistTotal: null,
+            referencePrice: null,
+        };
+    }
+    let allAvailable = true;
+    let availableTotal = 0;
+    let waitlistCapable = true;
+    let waitlistTotal = 0;
+    let hasWaitlist = false;
+    let referenceOk = true;
+    let referenceTotal = 0;
+    for (const leg of legs) {
+        const prices = (leg.prices || []).filter((p) => Number(p.price) > 0);
+        const available = prices.filter((p) => ticketStatusKind(p.num) === 'available');
+        const waitlist = prices.filter((p) => ticketStatusKind(p.num) === 'waitlist');
+        const availableMin = minPriceOf(available);
+        const waitlistMin = minPriceOf(waitlist);
+        if (availableMin !== null) {
+            availableTotal += availableMin;
+        } else {
+            allAvailable = false;
+        }
+        if (availableMin !== null) {
+            waitlistTotal += availableMin;
+        } else if (waitlistMin !== null) {
+            waitlistTotal += waitlistMin;
+            hasWaitlist = true;
+        } else {
+            waitlistCapable = false;
+        }
+        const anyMin = minPriceOf(prices);
+        if (anyMin !== null) {
+            referenceTotal += anyMin;
+        } else {
+            referenceOk = false;
+        }
+    }
+    return {
+        plan,
+        allAvailable,
+        availableTotal: allAvailable ? roundPrice(availableTotal) : null,
+        waitlistCapable: waitlistCapable && hasWaitlist,
+        waitlistTotal: waitlistCapable && hasWaitlist ? roundPrice(waitlistTotal) : null,
+        referencePrice: referenceOk ? roundPrice(referenceTotal) : null,
+    };
+}
+
+function interlinePlanTrainLabel(plan: InterlineInfo): string {
+    return (plan.ticketList || [])
+        .map((leg) => leg.start_train_code)
+        .filter(Boolean)
+        .join('→');
+}
+
+function summarizeInterlineCalendarDay(date: string, plans: InterlineInfo[]): CalendarDay {
+    if (!plans.length) {
+        return {
+            date,
+            price: null,
+            priceTrain: null,
+            status: 'none',
+            statusText: '无方案',
+            trainCount: 0,
+            availableCount: 0,
+        };
+    }
+    const summaries = plans.map(summarizeInterlinePlan);
+    const available = summaries.filter((s) => s.allAvailable && s.availableTotal !== null);
+    if (available.length) {
+        const best = available.reduce((a, b) =>
+            b.availableTotal! < a.availableTotal! ? b : a
+        );
+        return {
+            date,
+            price: best.availableTotal,
+            priceTrain: interlinePlanTrainLabel(best.plan),
+            status: 'available',
+            statusText: '有票',
+            trainCount: plans.length,
+            availableCount: available.length,
+        };
+    }
+    const waitlist = summaries.filter((s) => s.waitlistCapable && s.waitlistTotal !== null);
+    if (waitlist.length) {
+        const best = waitlist.reduce((a, b) =>
+            b.waitlistTotal! < a.waitlistTotal! ? b : a
+        );
+        return {
+            date,
+            price: best.waitlistTotal,
+            priceTrain: interlinePlanTrainLabel(best.plan),
+            status: 'waitlist',
+            statusText: '候补',
+            trainCount: plans.length,
+            availableCount: 0,
+        };
+    }
+    const references = summaries.filter((s) => s.referencePrice !== null);
+    if (!references.length) {
+        return {
+            date,
+            price: null,
+            priceTrain: null,
+            status: 'no_class',
+            statusText: '无席别',
+            trainCount: plans.length,
+            availableCount: 0,
+        };
+    }
+    const best = references.reduce((a, b) =>
+        b.referencePrice! < a.referencePrice! ? b : a
+    );
+    return {
+        date,
+        price: best.referencePrice,
+        priceTrain: interlinePlanTrainLabel(best.plan),
+        status: 'none',
+        statusText: '无票',
+        trainCount: plans.length,
+        availableCount: 0,
+    };
+}
+
+export type InterlinePriceCalendarInput = {
+    from: string;
+    to: string;
+    middleStation?: string;
+    showWZ?: boolean;
+    startDate: string;
+    endDate: string;
+    limitedNum?: number;
+};
+
+export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput) {
+    const fromStation = resolveStation(q.from);
+    if (!fromStation) throw new Error(`未找到出发站：${q.from}`);
+    const toStation = resolveStation(q.to);
+    if (!toStation) throw new Error(`未找到到达站：${q.to}`);
+    let middleStation = null;
+    if (q.middleStation && String(q.middleStation).trim()) {
+        middleStation = resolveStation(String(q.middleStation).trim());
+        if (!middleStation) throw new Error(`未找到中转站：${q.middleStation}`);
+    }
+    const startDate = String(q.startDate || '').trim();
+    const endDate = String(q.endDate || '').trim();
+    if (!isValidDateStr(startDate) || !isValidDateStr(endDate)) {
+        throw new Error('日期格式应为 yyyy-MM-dd');
+    }
+    if (startDate > endDate) throw new Error('开始日期不能晚于结束日期');
+    const today = getTodayShanghai();
+    if (startDate < today) throw new Error('开始日期不能早于今天');
+    const dates: string[] = [];
+    let cursor = startDate;
+    while (cursor <= endDate && dates.length <= 15) {
+        dates.push(cursor);
+        cursor = addDays(cursor, 1);
+    }
+    if (dates.length === 0) throw new Error('日期范围无效');
+    if (cursor <= endDate) throw new Error('一次最多对比 15 天');
+    const limitedNum = Math.min(10, Math.max(1, Number(q.limitedNum) || 10));
+    const showWZ = Boolean(q.showWZ);
+    const days: CalendarDay[] = [];
+    for (let i = 0; i < dates.length; i++) {
+        const date = dates[i];
+        const key = `${fromStation.station_code}|${toStation.station_code}|${
+            middleStation?.station_code || ''
+        }|${showWZ ? '1' : '0'}|${date}`;
+        const cached = interlineCalendarCache.get(key);
+        if (cached && Date.now() - cached.at < 120000) {
+            days.push(cached.day);
+            continue;
+        }
+        try {
+            const result = await queryInterline({
+                date,
+                from: fromStation.station_code,
+                to: toStation.station_code,
+                middleStation: middleStation?.station_code || '',
+                showWZ,
+                limitedNum,
+            });
+            const day = summarizeInterlineCalendarDay(date, result.plans);
+            interlineCalendarCache.set(key, { at: Date.now(), day });
+            days.push(day);
+        } catch (error) {
+            days.push({
+                date,
+                price: null,
+                priceTrain: null,
+                status: 'error',
+                statusText: '查询失败',
+                trainCount: 0,
+                availableCount: 0,
+                error: error instanceof Error ? error.message : String(error),
+            });
+        }
+        if (i < dates.length - 1) await sleep(180);
+    }
+    return {
+        from: toSummary(fromStation),
+        to: toSummary(toStation),
+        middle: middleStation ? toSummary(middleStation) : null,
+        startDate,
+        endDate,
+        days,
+    };
+}
+
 export function build12306SearchUrl(
     fromName: string,
     fromCode: string,

@@ -7,6 +7,7 @@ import { ASSETS } from './assets.generated.js';
 import {
     getTodayShanghai,
     queryInterline,
+    queryInterlinePriceCalendar,
     queryPriceCalendar,
     queryRouteStations,
     queryTickets,
@@ -297,6 +298,20 @@ async function handleApi(
             to: body.to,
             startDate: body.startDate,
             endDate: body.endDate,
+        });
+        sendOk(res, result);
+        return true;
+    }
+    if (path === '/api/interline-price-calendar' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await queryInterlinePriceCalendar({
+            from: body.from,
+            to: body.to,
+            middleStation: body.middleStation || '',
+            showWZ: Boolean(body.showWZ),
+            startDate: body.startDate,
+            endDate: body.endDate,
+            limitedNum: body.limitedNum,
         });
         sendOk(res, result);
         return true;
