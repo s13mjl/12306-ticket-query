@@ -45,30 +45,35 @@ const DW_FLAGS = [
     '老年优惠',
 ];
 
+const TRAIN_LETTER_PREFIXES = ['X', 'G', 'T', 'K', 'D', 'C', 'S', 'Z', 'N', 'V', 'Y'];
+const byTrainLetter = (letter: string) => (t: TicketInfo | InterlineInfo) =>
+    String(t.start_train_code || '').toUpperCase().startsWith(letter);
+
 const TRAIN_FILTERS: Record<
     string,
     (ticketInfo: TicketInfo | InterlineInfo) => boolean
 > = {
-    G: (t) =>
-        t.start_train_code.startsWith('G') || t.start_train_code.startsWith('C'),
-    D: (t) => t.start_train_code.startsWith('D'),
-    Z: (t) => t.start_train_code.startsWith('Z'),
-    T: (t) => t.start_train_code.startsWith('T'),
-    K: (t) => t.start_train_code.startsWith('K'),
+    X: byTrainLetter('X'),
+    G: byTrainLetter('G'),
+    T: byTrainLetter('T'),
+    K: byTrainLetter('K'),
+    D: byTrainLetter('D'),
+    C: byTrainLetter('C'),
+    S: byTrainLetter('S'),
+    Z: byTrainLetter('Z'),
+    N: byTrainLetter('N'),
+    V: byTrainLetter('V'),
+    Y: byTrainLetter('Y'),
     O: (t) =>
-        TRAIN_FILTERS.G(t) ||
-        TRAIN_FILTERS.D(t) ||
-        TRAIN_FILTERS.Z(t) ||
-        TRAIN_FILTERS.T(t) ||
-        TRAIN_FILTERS.K(t)
-            ? false
-            : true,
+        !TRAIN_LETTER_PREFIXES.some((p) =>
+            String(t.start_train_code || '').toUpperCase().startsWith(p)
+        ),
     F: (t) => {
         if ('dw_flag' in t) return t.dw_flag.includes('复兴号');
         const first = t.ticketList[0];
         return first ? first.dw_flag.includes('复兴号') : false;
     },
-    S: (t) => {
+    I: (t) => {
         if ('dw_flag' in t) return t.dw_flag.includes('智能动车组');
         const first = t.ticketList[0];
         return first ? first.dw_flag.includes('智能动车组') : false;
@@ -588,7 +593,7 @@ export async function queryTickets(q: TicketsQueryInput) {
         cleanStationName(toStation.station_name)
     );
     const flags = String(q.trainFilterFlags || '');
-    if (flags && !/^[GDZTKOFS]*$/.test(flags)) throw new Error('车次筛选参数无效');
+    if (flags && !/^[XGTKDCSZNVYOFI]*$/.test(flags)) throw new Error('车次筛选参数无效');
     const filtered = filterTicketsInfo<TicketInfo>(
         tickets,
         flags,
@@ -717,7 +722,7 @@ export async function queryInterline(q: InterlineQueryInput) {
         if (!middleStation) throw new Error(`未找到中转站：${q.middleStation}`);
     }
     const flags = String(q.trainFilterFlags || '');
-    if (flags && !/^[GDZTKOFS]*$/.test(flags)) throw new Error('车次筛选参数无效');
+    if (flags && !/^[XGTKDCSZNVYOFI]*$/.test(flags)) throw new Error('车次筛选参数无效');
     const limitedNum = Math.min(30, Math.max(1, Number(q.limitedNum) || 10));
     const lcPath = await getLCQueryPath();
     const cookies = await getCookies();

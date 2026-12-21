@@ -27,11 +27,12 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .brand .dot{width:20px;height:20px;border-radius:5px;background:#4d8dff;display:grid;place-items:center;font-size:11px;font-weight:800;color:#fff}
 .tabs{display:flex;gap:2px;height:100%;overflow-x:auto;scrollbar-width:none}
 .tabs::-webkit-scrollbar{display:none}
-.tabs button{border:0;background:transparent;color:rgba(255,255,255,.68);padding:0 12px;font-size:13px;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap;position:relative}
+.tabs button{display:inline-flex;align-items:center;justify-content:center;gap:4px;border:0;background:transparent;color:rgba(255,255,255,.68);padding:0 12px;font-size:13px;cursor:pointer;border-bottom:2px solid transparent;white-space:nowrap;position:relative}
 [data-theme="dark"] .tabs button{color:#9fb0c8}
 .tabs button:hover{color:#fff}
 .tabs button.active{color:#fff;border-bottom-color:#6ea8ff;font-weight:600}
-.nav-badge{display:inline-block;min-width:16px;height:16px;line-height:16px;padding:0 4px;border-radius:8px;background:#ff7a45;color:#fff;font-size:10px;font-weight:700;margin-left:5px;vertical-align:1px;text-align:center}
+.nav-badge{display:inline-flex;align-items:center;justify-content:center;min-width:15px;height:15px;padding:0 4px;border-radius:999px;background:#ff7a45;color:#fff;font-size:10px;font-weight:700;line-height:1;box-sizing:border-box;flex-shrink:0}
+.nav-badge[hidden],.nav-badge:empty{display:none}
 .top-right{margin-left:auto;display:flex;align-items:center;gap:8px;white-space:nowrap}
 .top-right button{border:1px solid rgba(255,255,255,.25);background:transparent;color:var(--head-text);border-radius:5px;padding:4px 9px;font-size:12px;cursor:pointer}
 .top-right button:hover{background:rgba(255,255,255,.08)}

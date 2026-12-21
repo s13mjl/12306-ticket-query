@@ -64,15 +64,23 @@ const S = {
 };
 
 const FLAG_DEFS = [
-    { flag: 'G', label: 'G 高铁/城际' },
-    { flag: 'D', label: 'D 动车' },
-    { flag: 'Z', label: 'Z 直达特快' },
-    { flag: 'T', label: 'T 特快' },
-    { flag: 'K', label: 'K 快速' },
+    { flag: 'X', label: 'X' },
+    { flag: 'G', label: 'G' },
+    { flag: 'T', label: 'T' },
+    { flag: 'K', label: 'K' },
+    { flag: 'D', label: 'D' },
+    { flag: 'C', label: 'C' },
+    { flag: 'S', label: 'S' },
+    { flag: 'Z', label: 'Z' },
+    { flag: 'N', label: 'N' },
+    { flag: 'V', label: 'V' },
+    { flag: 'Y', label: 'Y' },
     { flag: 'O', label: '其他' },
     { flag: 'F', label: '复兴号' },
-    { flag: 'S', label: '智能动车' },
+    { flag: 'I', label: '智能动车' },
 ];
+
+const TRAIN_LETTER_FLAGS = ['X', 'G', 'T', 'K', 'D', 'C', 'S', 'Z', 'N', 'V', 'Y'];
 
 const TIME_SLOTS = [
     { key: 'all', label: '全天', from: 0, to: 24 },
@@ -97,14 +105,11 @@ const SLEEPER_NAMES = ['软卧', '硬卧', '动卧', '高级软卧', '高级动�
 function computeFlags(trainCode, tags) {
     const code = String(trainCode || '').toUpperCase();
     const set = new Set();
-    if (code.startsWith('G') || code.startsWith('C')) set.add('G');
-    if (code.startsWith('D')) set.add('D');
-    if (code.startsWith('Z')) set.add('Z');
-    if (code.startsWith('T')) set.add('T');
-    if (code.startsWith('K')) set.add('K');
-    if (!['G', 'C', 'D', 'Z', 'T', 'K'].some((p) => code.startsWith(p))) set.add('O');
+    const first = code.charAt(0);
+    if (TRAIN_LETTER_FLAGS.includes(first)) set.add(first);
+    else set.add('O');
     if (tags.includes('复兴号')) set.add('F');
-    if (tags.includes('智能动车组')) set.add('S');
+    if (tags.includes('智能动车组')) set.add('I');
     return set;
 }
 

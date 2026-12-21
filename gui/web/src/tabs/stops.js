@@ -139,7 +139,7 @@ export function render(container, context) {
       <div class="qfield" style="flex:0 0 220px"><label>车次号</label><input type="text" class="code-input" placeholder="例如 G1 / D701" value="${esc(T.trainCode)}"></div>
       <div class="qfield date-field"><label>日期</label><input type="date" min="${state.today}" value="${esc(T.date)}"></div>
       <button type="button" class="primary-btn">查询经停</button>
-      <span class="station" style="color:var(--muted)">车次号不区分大小写，支持 G / D / Z / T / K 等</span>`;
+      <span class="station" style="color:var(--muted)">车次号不区分大小写，支持 X / G / T / K / D / C / S / Z / N / V / Y 等</span>`;
     T.inputEl = querybar.querySelector('input[type="text"]');
     T.dateInput = querybar.querySelector('input[type="date"]');
     const btn = querybar.querySelector('.primary-btn');

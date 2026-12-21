@@ -46,7 +46,7 @@ function updateNavBadge() {
     const active = (state.monitors || []).filter((t) => t.enabled && !t.expired).length;
     if (active > 0) {
         monitorBadge.hidden = false;
-        monitorBadge.textContent = String(active);
+        monitorBadge.textContent = active > 99 ? '99+' : String(active);
         monitorBadge.title = `${active} 个监控任务运行中`;
     } else {
         monitorBadge.hidden = true;
