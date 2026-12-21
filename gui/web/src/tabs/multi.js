@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
+import { openRouteFavoritesMenu } from '../route-favorites.js';
 import { addDaysStr, downloadExportFile, esc, fmtTime, toCsv, toast } from '../ui.js';
 
 let rootEl = null;
@@ -516,7 +517,53 @@ export function render(container) {
         void runQuery();
     });
     querybar.appendChild(queryBtn);
+
+    const favRouteBtn = document.createElement('button');
+    favRouteBtn.type = 'button';
+    favRouteBtn.className = 'btn';
+    favRouteBtn.textContent = '收藏路线';
+    querybar.appendChild(favRouteBtn);
+
+    const myFavBtn = document.createElement('button');
+    myFavBtn.type = 'button';
+    myFavBtn.className = 'btn';
+    myFavBtn.textContent = '我的收藏';
+    myFavBtn.title = '从收藏的路线中一键填入出发/到达站';
+    querybar.appendChild(myFavBtn);
     rootEl.appendChild(querybar);
+
+    favRouteBtn.addEventListener('click', async () => {
+        const from = M.fromPicker.getValue();
+        const to = M.toPicker.getValue();
+        if (!from || !to) {
+            toast('请先选择出发站和到达站', 'error');
+            return;
+        }
+        if (from.code === to.code) {
+            toast('出发站和到达站不能相同', 'error');
+            return;
+        }
+        try {
+            const data = await api('/api/favorites/routes', { method: 'POST', body: { from, to } });
+            state.favorites = data.favorites;
+            toast(`已收藏路线 ${from.name} → ${to.name}`, 'success', { timeout: 2500 });
+        } catch (error) {
+            toast(error.message, 'error');
+        }
+    });
+    myFavBtn.addEventListener('click', () => {
+        openRouteFavoritesMenu(myFavBtn, (route) => {
+            M.fromPicker.setValue(route.from);
+            M.toPicker.setValue(route.to);
+            M.from = route.from;
+            M.to = route.to;
+            M.date = M.dateInput.value || M.date;
+            toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', {
+                timeout: 2500,
+            });
+            void runQuery();
+        });
+    });
 
     const filterbar = document.createElement('div');
     filterbar.className = 'filterbar';

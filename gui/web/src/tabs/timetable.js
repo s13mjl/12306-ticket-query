@@ -1,6 +1,7 @@
 import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
+import { openRouteFavoritesMenu } from '../route-favorites.js';
 import { addDaysStr, downloadExportFile, esc, fmtTime, toCsv, toast } from '../ui.js';
 
 let rootEl = null;
@@ -750,7 +751,60 @@ export function render(container, context) {
     queryBtn.addEventListener('click', () => void runQuery());
     querybar.appendChild(queryBtn);
     T.queryBtn = queryBtn;
+
+    const favRouteBtn = document.createElement('button');
+    favRouteBtn.type = 'button';
+    favRouteBtn.className = 'btn';
+    favRouteBtn.textContent = '收藏路线';
+    favRouteBtn.title = '保存出发站 → 到达站为收藏路线（站站时刻表）';
+    querybar.appendChild(favRouteBtn);
+
+    const myFavBtn = document.createElement('button');
+    myFavBtn.type = 'button';
+    myFavBtn.className = 'btn';
+    myFavBtn.textContent = '我的收藏';
+    myFavBtn.title = '从收藏的路线中一键填入出发/到达站并查询站站时刻表';
+    querybar.appendChild(myFavBtn);
     rootEl.appendChild(querybar);
+
+    favRouteBtn.addEventListener('click', async () => {
+        if (T.mode !== 'stationPair') {
+            setMode('stationPair');
+            toast('已切换到「站站」模式，请选择出发站和到达站后再收藏路线', 'warn', { timeout: 2800 });
+            return;
+        }
+        const from = T.fromPicker.getValue();
+        const to = T.toPicker.getValue();
+        if (!from || !to) {
+            toast('请先选择出发站和到达站', 'error');
+            return;
+        }
+        if (from.code === to.code) {
+            toast('出发站和到达站不能相同', 'error');
+            return;
+        }
+        try {
+            const data = await api('/api/favorites/routes', { method: 'POST', body: { from, to } });
+            state.favorites = data.favorites;
+            toast(`已收藏路线 ${from.name} → ${to.name}`, 'success', { timeout: 2500 });
+        } catch (error) {
+            toast(error.message, 'error');
+        }
+    });
+    myFavBtn.addEventListener('click', () => {
+        openRouteFavoritesMenu(myFavBtn, (route) => {
+            if (T.mode !== 'stationPair') setMode('stationPair');
+            T.fromPicker.setValue(route.from);
+            T.toPicker.setValue(route.to);
+            T.from = route.from;
+            T.to = route.to;
+            T.date = T.dateInput?.value || T.date;
+            toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', {
+                timeout: 2500,
+            });
+            void runQuery();
+        });
+    });
 
     const filterHost = document.createElement('div');
     rootEl.appendChild(filterHost);
