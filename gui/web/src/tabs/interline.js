@@ -254,7 +254,7 @@ function renderTable() {
         const strictHint = strictParts.length
             ? `（当前启用了严格筛选：${strictParts.join(' + ')}，可尝试关闭它以包含附近车站）`
             : '';
-        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${I.results.length ? `试试放宽筛选条件${esc(strictHint)}或换一天查询。` : '12306 未返回相关中转余票，换个日期或路线试试。'}</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${I.results.length ? `试试放宽筛选条件${esc(strictHint)}或换一天查询。` : '当天未查到可衔接的中转方案，换个日期或路线试试。'}</div>`;
         return;
     }
     const buyUrl = buildBuyUrl(I.meta.from.name, I.meta.from.code, I.meta.to.name, I.meta.to.code, I.date);
@@ -545,6 +545,8 @@ async function runQuery({ recordHistory = true } = {}) {
                 to: I.to.code,
                 middleStation: I.middle?.code || '',
                 showWZ: I.showWZ,
+                // 勾选“只看有票”时仅查询官方有票方案；默认同时补齐候补/无票联程
+                includeNoTicket: !I.filters.onlyAvailable,
                 limitedNum: I.limitedNum,
             },
         });
@@ -834,8 +836,12 @@ export function render(container, context) {
     });
     filterbar.querySelector('[data-only-available]').addEventListener('change', (e) => {
         I.filters.onlyAvailable = e.target.checked;
-        renderTable();
-        renderStatus();
+        if (I.results !== null && !I.loading) {
+            void runQuery({ recordHistory: false });
+        } else {
+            renderTable();
+            renderStatus();
+        }
     });
     const timeBindings = [
         ['[data-start-from]', 'startFrom'],

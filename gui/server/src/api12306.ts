@@ -746,11 +746,18 @@ function formatWaitMinutes(totalMinutes: number): string {
     return `${minutes}分钟`;
 }
 
+function legHasAvailableSeat(leg: TicketInfo): boolean {
+    return (leg.prices || []).some((price) => ticketStatusKind(price.num) === 'available');
+}
+
 function isFullyAvailablePlan(legs: TicketInfo[]): boolean {
     if (!legs.length) return false;
-    return legs.every((leg) =>
-        (leg.prices || []).some((price) => ticketStatusKind(price.num) === 'available')
-    );
+    return legs.every(legHasAvailableSeat);
+}
+
+function planFirstLegUnavailable(plan: InterlineInfo): boolean {
+    const first = (plan.ticketList || [])[0];
+    return Boolean(first) && !legHasAvailableSeat(first);
 }
 
 function interlinePlanKey(plan: InterlineInfo): string {
@@ -762,6 +769,236 @@ function interlinePlanKey(plan: InterlineInfo): string {
                 )}|${leg.start_date}|${leg.start_time}|${leg.arrive_date}|${leg.arrive_time}`
         )
         .join(';');
+}
+
+function compareInterlinePlan(a: InterlineInfo, b: InterlineInfo): number {
+    return (
+        `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`) ||
+        String(a.lishi).localeCompare(String(b.lishi))
+    );
+}
+
+const FALLBACK_HUB_STATION_NAMES = [
+    '广州南',
+    '深圳北',
+    '武汉',
+    '郑州东',
+    '北京西',
+    '上海虹桥',
+    '杭州东',
+    '南京南',
+    '长沙南',
+    '成都东',
+    '西安北',
+    '重庆北',
+];
+
+const MAX_INTERLINE_HUBS = 4;
+const MAX_GENERATED_PER_FIRST_LEG_GROUP = 80;
+const MAX_OFFICIAL_INTERLINE_PLANS = 60;
+
+async function fetchLCQueryPages(params: {
+    queryUrl: string;
+    cookies: string;
+    baseParams: URLSearchParams;
+}): Promise<{ items: any[]; hubStationCodes: string[] }> {
+    let items: any[] = [];
+    let hubStationCodes: string[] = [];
+    const pageParams = new URLSearchParams(params.baseParams);
+    let pages = 0;
+    while (items.length < MAX_OFFICIAL_INTERLINE_PLANS && pages < 10) {
+        pages++;
+        const response = await fetchJson<InterlineQueryResponse>(params.queryUrl, pageParams, {
+            Cookie: formatCookies(params.cookies),
+        });
+        // data 为空字符串或提示文本表示当天没有官方中转方案，交给后续自行拼接无票方案
+        if (!response || typeof response.data === 'string' || !response.data) break;
+        const list = Array.isArray(response.data.middleList) ? response.data.middleList : [];
+        items = items.concat(list);
+        if (Array.isArray(response.data.middleStationList)) {
+            hubStationCodes = hubStationCodes.concat(response.data.middleStationList.filter(Boolean));
+        }
+        if (!list.length || response.data.can_query === 'N') break;
+        const nextIndex = response.data.result_index;
+        if (
+            nextIndex === undefined ||
+            nextIndex === null ||
+            String(nextIndex) === pageParams.get('result_index')
+        ) {
+            break;
+        }
+        pageParams.set('result_index', String(nextIndex));
+        if (pages < 10 && items.length < MAX_OFFICIAL_INTERLINE_PLANS) await sleep(100);
+    }
+    return { items, hubStationCodes };
+}
+
+async function fetchAdjacentHubStationCodes(params: {
+    date: string;
+    fromStation: StationData;
+    toStation: StationData;
+    queryUrl: string;
+    cookies: string;
+}): Promise<string[]> {
+    const { date, fromStation, toStation, queryUrl, cookies } = params;
+    const today = getTodayShanghai();
+    const latest = addDays(today, 14);
+    const probeDates = [1, -1, 2, -2, 3, -3, 7, -7]
+        .map((offset) => addDays(date, offset))
+        .filter((probeDate) => probeDate >= today && probeDate <= latest);
+    for (const probeDate of probeDates) {
+        try {
+            const probeParams = new URLSearchParams({
+                train_date: probeDate,
+                from_station_telecode: fromStation.station_code,
+                to_station_telecode: toStation.station_code,
+                middle_station: '',
+                result_index: '0',
+                can_query: 'Y',
+                isShowWZ: 'Y',
+                purpose_codes: '00',
+                channel: 'E',
+            });
+            const response = await fetchJson<InterlineQueryResponse>(queryUrl, probeParams, {
+                Cookie: formatCookies(cookies),
+            });
+            if (response?.data && typeof response.data === 'object') {
+                const list = (response.data.middleStationList || []).filter(Boolean);
+                if (list.length) return list;
+            }
+        } catch {
+            // 继续尝试其它相邻日期
+        }
+        await sleep(100);
+    }
+    return [];
+}
+
+function hubEntriesToStationCodes(
+    entries: string[],
+    fromStation: StationData,
+    toStation: StationData
+): string[] {
+    const hubCodes: string[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+        const code = String(entry).split('#')[0].trim().toUpperCase();
+        if (!code) continue;
+        const station = resolveStation(code);
+        if (!station) continue;
+        if (
+            station.station_code === fromStation.station_code ||
+            station.station_code === toStation.station_code
+        ) {
+            continue;
+        }
+        const city = (station.city || '').trim();
+        // 起终点同城但不同站（如 深圳北 -> 深圳坪山）也保留为独立候选
+        const sameCityAsEndpoint =
+            city && (city === fromStation.city || city === toStation.city);
+        const key = sameCityAsEndpoint
+            ? `station:${station.station_code}`
+            : city
+              ? `city:${city}`
+              : `station:${station.station_code}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        hubCodes.push(station.station_code);
+    }
+    return hubCodes;
+}
+
+function fallbackHubStationCodes(fromStation: StationData, toStation: StationData): string[] {
+    const codes: string[] = [];
+    for (const name of FALLBACK_HUB_STATION_NAMES) {
+        const station = resolveStation(name);
+        if (!station) continue;
+        if (
+            station.station_code === fromStation.station_code ||
+            station.station_code === toStation.station_code
+        ) {
+            continue;
+        }
+        codes.push(station.station_code);
+    }
+    return codes;
+}
+
+function pickDiverseInterlinePlans(
+    plans: InterlineInfo[],
+    count: number,
+    maxPerFirstTrain = 2
+): InterlineInfo[] {
+    const picked: InterlineInfo[] = [];
+    const trainCounts = new Map<string, number>();
+    for (const plan of plans) {
+        if (picked.length >= count) break;
+        const trainCode = String(plan.start_train_code || plan.first_train_no || '');
+        const used = trainCounts.get(trainCode) || 0;
+        if (used >= maxPerFirstTrain) continue;
+        trainCounts.set(trainCode, used + 1);
+        picked.push(plan);
+    }
+    return picked;
+}
+
+// 默认结果中同时保留“全有票”“第一程有票但后续候补”“第一程候补/无票”三类方案，
+// 避免按时间截断后只剩一种；配额未用满时再按时间顺序补齐。
+function selectInterlinePlans(
+    plans: InterlineInfo[],
+    limitedNum: number,
+    includeNoTicket: boolean
+): InterlineInfo[] {
+    const sorted = plans.slice().sort(compareInterlinePlan);
+    if (sorted.length <= limitedNum) return sorted;
+    if (!includeNoTicket || limitedNum < 3) return sorted.slice(0, limitedNum);
+    const firstUnavailable = sorted.filter(planFirstLegUnavailable);
+    const firstAvailable = sorted.filter((plan) => !planFirstLegUnavailable(plan));
+    const fullyAvailable = firstAvailable.filter((plan) =>
+        isFullyAvailablePlan(plan.ticketList || [])
+    );
+    const partialAvailable = firstAvailable.filter(
+        (plan) => !isFullyAvailablePlan(plan.ticketList || [])
+    );
+    if (!firstUnavailable.length || !firstAvailable.length) return sorted.slice(0, limitedNum);
+    const buckets: Array<{ list: InterlineInfo[]; quota: number }> = [
+        { list: firstUnavailable, quota: Math.ceil(limitedNum * 0.4) },
+        { list: fullyAvailable, quota: Math.ceil(limitedNum * 0.3) },
+        { list: partialAvailable, quota: Math.ceil(limitedNum * 0.3) },
+    ];
+    const picked: InterlineInfo[] = [];
+    const pickedKeys = new Set<string>();
+    for (const bucket of buckets) {
+        if (!bucket.list.length || picked.length >= limitedNum) continue;
+        const remaining = limitedNum - picked.length;
+        for (const plan of pickDiverseInterlinePlans(
+            bucket.list,
+            Math.min(bucket.quota, remaining)
+        )) {
+            picked.push(plan);
+            pickedKeys.add(interlinePlanKey(plan));
+        }
+    }
+    // 先按每趟首程最多 2 个方案补齐，仍不足时再完全按时间顺序补齐
+    for (const maxPerTrain of [2, Number.POSITIVE_INFINITY]) {
+        if (picked.length >= limitedNum) break;
+        const trainCounts = new Map<string, number>();
+        for (const plan of picked) {
+            const trainCode = String(plan.start_train_code || plan.first_train_no || '');
+            trainCounts.set(trainCode, (trainCounts.get(trainCode) || 0) + 1);
+        }
+        for (const plan of sorted) {
+            if (picked.length >= limitedNum) break;
+            const key = interlinePlanKey(plan);
+            if (pickedKeys.has(key)) continue;
+            const trainCode = String(plan.start_train_code || plan.first_train_no || '');
+            if ((trainCounts.get(trainCode) || 0) >= maxPerTrain) continue;
+            picked.push(plan);
+            pickedKeys.add(key);
+            trainCounts.set(trainCode, (trainCounts.get(trainCode) || 0) + 1);
+        }
+    }
+    return picked.sort(compareInterlinePlan);
 }
 
 // 12306 中转接口只返回每程都有票的方案；按中转城市用直达余票自行补齐“候补 / 无票”联程组合
@@ -776,7 +1013,7 @@ async function generateSoldOutInterlinePlans(params: {
     const { date, fromStation, toStation, hubCodes, showWZ, restrictHubStation } = params;
     const generated: InterlineInfo[] = [];
     const seenKeys = new Set<string>();
-    for (const hubCode of hubCodes.slice(0, 2)) {
+    for (const hubCode of hubCodes.slice(0, MAX_INTERLINE_HUBS)) {
         const hubData = resolveStation(hubCode);
         const hubName = hubData ? cleanStationName(hubData.station_name) : hubCode;
         let firstLegs: TicketInfo[] = [];
@@ -877,18 +1114,19 @@ async function generateSoldOutInterlinePlans(params: {
                 if (seenKeys.has(key)) continue;
                 seenKeys.add(key);
                 generated.push(plan);
-                if (generated.length >= 120) break;
             }
-            if (generated.length >= 120) break;
         }
-        if (generated.length >= 120) break;
     }
-    generated.sort(
-        (a, b) =>
-            `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`) ||
-            String(a.lishi).localeCompare(String(b.lishi))
-    );
-    return generated.slice(0, 60);
+    if (!generated.length) return [];
+    generated.sort(compareInterlinePlan);
+    // 两类各保留最早的一批，防止前半天的“第一程有票”组合把后半天“第一程候补”组合全部截掉
+    const firstUnavailable = generated
+        .filter(planFirstLegUnavailable)
+        .slice(0, MAX_GENERATED_PER_FIRST_LEG_GROUP);
+    const firstAvailable = generated
+        .filter((plan) => !planFirstLegUnavailable(plan))
+        .slice(0, MAX_GENERATED_PER_FIRST_LEG_GROUP);
+    return [...firstUnavailable, ...firstAvailable].sort(compareInterlinePlan);
 }
 
 export async function queryInterline(q: InterlineQueryInput) {
@@ -910,7 +1148,7 @@ export async function queryInterline(q: InterlineQueryInput) {
     const lcPath = await getLCQueryPath();
     const cookies = await getCookies();
     const queryUrl = `${API_BASE}${lcPath}`;
-    const params = new URLSearchParams({
+    const baseParams = new URLSearchParams({
         train_date: date,
         from_station_telecode: fromStation.station_code,
         to_station_telecode: toStation.station_code,
@@ -921,29 +1159,21 @@ export async function queryInterline(q: InterlineQueryInput) {
         purpose_codes: '00',
         channel: 'E',
     });
-    let interlineData: any[] = [];
-    let hubStationCodes: string[] = [];
-    let pages = 0;
-    while (interlineData.length < limitedNum && pages < 10) {
-        pages++;
-        const response = await fetchJson<InterlineQueryResponse>(queryUrl, params, {
-            Cookie: formatCookies(cookies),
+    let pageResult: { items: any[]; hubStationCodes: string[] } = {
+        items: [],
+        hubStationCodes: [],
+    };
+    let officialError: Error | null = null;
+    try {
+        pageResult = await fetchLCQueryPages({
+            queryUrl,
+            cookies,
+            baseParams,
         });
-        if (typeof response?.data === 'string') {
-            throw new Error(
-                `未查到相关中转余票${response.errorMsg ? '：' + response.errorMsg : ''}`
-            );
-        }
-        const list = response?.data?.middleList || [];
-        interlineData = interlineData.concat(list);
-        if (Array.isArray(response?.data?.middleStationList)) {
-            hubStationCodes = hubStationCodes.concat(response.data.middleStationList);
-        }
-        if (!list.length || response?.data?.can_query === 'N') break;
-        params.set('result_index', String(response?.data?.result_index ?? 0));
-        if (pages < 10 && interlineData.length < limitedNum) await sleep(100);
+    } catch (error) {
+        officialError = error instanceof Error ? error : new Error(String(error));
     }
-    const plansRaw = parseInterlinesInfo(interlineData, date);
+    const plansRaw = parseInterlinesInfo(pageResult.items, date);
     let combined = filterTicketsInfo<InterlineInfo>(
         plansRaw,
         flags,
@@ -959,17 +1189,20 @@ export async function queryInterline(q: InterlineQueryInput) {
             if (middleStation) {
                 hubCodes = [middleStation.station_code];
             } else {
-                const hubByCity = new Map<string, string>();
-                for (const entry of hubStationCodes) {
-                    const code = String(entry).split('#')[0].trim().toUpperCase();
-                    if (!code) continue;
-                    const station = resolveStation(code);
-                    if (!station) continue;
-                    const city = (station.city || '').trim();
-                    if (city && (city === fromStation.city || city === toStation.city)) continue;
-                    if (!hubByCity.has(city || code)) hubByCity.set(city || code, station.station_code);
+                let entries = pageResult.hubStationCodes;
+                if (!entries.length) {
+                    entries = await fetchAdjacentHubStationCodes({
+                        date,
+                        fromStation,
+                        toStation,
+                        queryUrl,
+                        cookies,
+                    });
                 }
-                hubCodes = Array.from(hubByCity.values());
+                hubCodes = hubEntriesToStationCodes(entries, fromStation, toStation);
+                if (!hubCodes.length) {
+                    hubCodes = fallbackHubStationCodes(fromStation, toStation);
+                }
             }
             if (hubCodes.length) {
                 const generated = await generateSoldOutInterlinePlans({
@@ -1004,12 +1237,8 @@ export async function queryInterline(q: InterlineQueryInput) {
             );
         }
     }
-    combined.sort(
-        (a, b) =>
-            `${a.start_date} ${a.start_time}`.localeCompare(`${b.start_date} ${b.start_time}`) ||
-            String(a.lishi).localeCompare(String(b.lishi))
-    );
-    const plans = combined.slice(0, limitedNum);
+    if (officialError && !combined.length) throw officialError;
+    const plans = selectInterlinePlans(combined, limitedNum, q.includeNoTicket !== false);
     return {
         date,
         from: toSummary(fromStation),
@@ -1449,7 +1678,7 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
             continue;
         }
         try {
-            const result = await queryInterline({
+            let result = await queryInterline({
                 date,
                 from: fromStation.station_code,
                 to: toStation.station_code,
@@ -1458,6 +1687,18 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                 includeNoTicket: false,
                 limitedNum,
             });
+            // 官方接口没有全有票方案时，再补齐候补/无票联程，日期条显示“候补”而不是“查询失败”
+            if (!result.plans.length) {
+                result = await queryInterline({
+                    date,
+                    from: fromStation.station_code,
+                    to: toStation.station_code,
+                    middleStation: middleStation?.station_code || '',
+                    showWZ,
+                    includeNoTicket: true,
+                    limitedNum,
+                });
+            }
             const day = summarizeInterlineCalendarDay(date, result.plans);
             interlineCalendarCache.set(key, { at: Date.now(), day });
             days.push(day);
