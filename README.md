@@ -1,8 +1,6 @@
 # 12306-mcp
 
 ![](https://img.shields.io/badge/typescript-blue.svg?logo=typescript&lable=typescript&logoColor=white&labelColor=192c3b&color=192c3b&style=flat-square)
-![](https://img.shields.io/github/stars/Joooook/12306-mcp?logo=reverbnation&lable=python&logoColor=white&labelColor=ffc773&color=ffc773&style=flat-square)
-![](https://img.shields.io/github/last-commit/Joooook/12306-mcp.svg?style=flat-square)
 ![](https://img.shields.io/github/license/Joooook/12306-mcp.svg?style=flat-square&color=000000)
 
 A 12306 ticket search server based on the Model Context Protocol (MCP). The server provides a simple API interface that allows users to search for 12306 tickets.
