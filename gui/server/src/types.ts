@@ -127,6 +127,7 @@ export type MultiTransferLeg = {
     arrive_date: string;
     arrive_time: string;
     lishi: string;
+    min_price: number | null;
 };
 
 export type MultiTransferTransfer = {
@@ -151,6 +152,7 @@ export type MultiTransferRoute = {
     total_minutes: number;
     total_lishi: string;
     total_wait_minutes: number;
+    total_min_price: number | null;
 };
 
 export type StationRef = {

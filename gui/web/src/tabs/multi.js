@@ -2,13 +2,15 @@ import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
 import { openRouteFavoritesMenu } from '../route-favorites.js';
-import { enhanceTimeInputs } from '../time-picker.js';
+import { enhanceTimeInputs, normalizeTimeText } from '../time-picker.js';
 import {
     addDaysStr,
     downloadExportFile,
     esc,
     fmtTime,
+    matchesClockRange,
     matchesDurationRange,
+    money,
     normalizeDurationText,
     toCsv,
     toast,
@@ -30,6 +32,8 @@ const SORT_OPTIONS = [
     ['depart-asc', '出发时间 早→晚'],
     ['arrive-asc', '到达时间 早→晚'],
     ['duration-asc', '总历时 短→长'],
+    ['price-asc', '最低价 低→高'],
+    ['price-desc', '最低价 高→低'],
 ];
 
 const M = {
@@ -40,6 +44,11 @@ const M = {
     maxTransfer: DEFAULT_MAX_TRANSFER,
     lastQueryMin: null,
     lastQueryMax: null,
+    startFrom: '',
+    startTo: '',
+    arriveFrom: '',
+    arriveTo: '',
+    timeFilterOpen: false,
     durationMin: '',
     durationMax: '',
     transfersMin: null,
@@ -81,6 +90,43 @@ function parseTransferCount(value) {
     const num = Number(value);
     if (!Number.isFinite(num)) return null;
     return Math.min(MAX_TRANSFERS_CAP, Math.max(0, Math.round(num)));
+}
+
+function clockRangeText(from, to) {
+    const start = String(from || '').trim();
+    const end = String(to || '').trim();
+    if (start && end) return `${start}–${end}`;
+    if (start) return `${start} 起`;
+    if (end) return `至 ${end}`;
+    return '';
+}
+
+function timeFilterSummary() {
+    const parts = [];
+    const start = clockRangeText(M.startFrom, M.startTo);
+    const arrive = clockRangeText(M.arriveFrom, M.arriveTo);
+    if (start) parts.push(`出发 ${start}`);
+    if (arrive) parts.push(`到达 ${arrive}`);
+    return parts.join(' · ') || '不限';
+}
+
+function syncTimeFilterUi() {
+    const bar = M.els.filterbar;
+    if (!bar) return;
+    const toggle = bar.querySelector('[data-toggle-time-filter]');
+    const body = bar.querySelector('[data-time-filter-body]');
+    const summary = timeFilterSummary();
+    if (toggle) {
+        toggle.setAttribute('aria-expanded', String(M.timeFilterOpen));
+        const summaryEl = toggle.querySelector('[data-filter-summary]');
+        if (summaryEl) summaryEl.textContent = summary;
+        toggle.classList.toggle('has-value', summary !== '不限');
+    }
+    if (body) body.hidden = !M.timeFilterOpen;
+}
+
+function routePriceText(route) {
+    return typeof route.total_min_price === 'number' ? `最低价 ${money(route.total_min_price)}` : '';
 }
 
 function formatDuration(minutes) {
@@ -136,6 +182,12 @@ function getVisibleRoutes() {
                 return false;
             }
         }
+        if (
+            !matchesClockRange(route.start_time, M.startFrom, M.startTo) ||
+            !matchesClockRange(route.arrive_time, M.arriveFrom, M.arriveTo)
+        ) {
+            return false;
+        }
         if (hasDuration && !matchesDurationRange(route.total_lishi, M.durationMin, M.durationMax)) {
             return false;
         }
@@ -156,6 +208,13 @@ function getVisibleRoutes() {
             );
         } else if (sort === 'duration-asc') {
             cmp = a.total_minutes - b.total_minutes;
+        } else if (sort === 'price-asc' || sort === 'price-desc') {
+            const priceA = typeof a.total_min_price === 'number' ? a.total_min_price : null;
+            const priceB = typeof b.total_min_price === 'number' ? b.total_min_price : null;
+            if (priceA === null && priceB === null) cmp = 0;
+            else if (priceA === null) cmp = 1;
+            else if (priceB === null) cmp = -1;
+            else cmp = sort === 'price-asc' ? priceA - priceB : priceB - priceA;
         } else {
             cmp = `${a.start_date} ${a.start_time}`.localeCompare(
                 `${b.start_date} ${b.start_time}`
@@ -185,6 +244,7 @@ function routeDetailHtml(route) {
               <span class="code">${esc(leg.train_code)}</span>
               <span class="station">${esc(leg.origin_station || '—')} → ${esc(leg.destination_station || '—')}</span>
               <span class="dur">${esc(leg.lishi || '--')}</span>
+              ${typeof leg.min_price === 'number' ? `<span class="mt-leg-price" title="本程最低价">${esc(money(leg.min_price))}</span>` : ''}
             </div>
             <div class="mt-leg-times">
               <span><strong>${esc(leg.from_station)}</strong> ${departDay ? `<span class="tt-sub">${esc(departDay)}</span>` : ''}<span class="tt-time">${esc(leg.start_time)}</span> 开</span>
@@ -225,6 +285,7 @@ function routeCardHtml(route, idx) {
     const sameTrainCount = route.transfers.filter((item) => item.same_train).length;
     const pills = [
         `<span class="meta-pill">${route.transfer_count} 次中转 · ${route.legs.length} 程</span>`,
+        routePriceText(route) ? `<span class="meta-pill">${esc(routePriceText(route))}</span>` : '',
         `<span class="meta-pill">总历时 ${esc(formatDuration(route.total_minutes))}</span>`,
         `<span class="meta-pill">换乘等待 ${esc(formatDuration(route.total_wait_minutes))}</span>`,
         sameTrainCount ? `<span class="meta-pill">同车换乘 ${sameTrainCount} 次</span>` : '',
@@ -275,7 +336,7 @@ function renderResult() {
         return;
     }
     if (!M.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择日期和出发/到达站，查找多次中转路线</div>无需赶时间，可经过多个不同中转站、最多 5 次中转；中转站不会重复，仅安排同站换乘。默认单次换乘 ${DEFAULT_MIN_TRANSFER}–${DEFAULT_MAX_TRANSFER} 分钟，同车换乘不受限制；可按换乘时间上下限、总历时、总中转次数筛选。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择日期和出发/到达站，查找多次中转路线</div>无需赶时间，可经过多个不同中转站、最多 5 次中转；中转站不会重复，仅安排同站换乘。默认单次换乘 ${DEFAULT_MIN_TRANSFER}–${DEFAULT_MAX_TRANSFER} 分钟，同车换乘不受限制；可按换乘时间上下限、出发/到达时段、总历时、总中转次数筛选。</div>`;
         updateResultCount();
         return;
     }
@@ -287,7 +348,7 @@ function renderResult() {
     }
     const visible = getVisibleRoutes();
     if (!visible.length) {
-        box.innerHTML = `<div class="empty"><div class="big">没有符合筛选条件的路线</div>试试放宽筛选条件（关键词、总历时、总中转次数或换乘时间上下限）。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">没有符合筛选条件的路线</div>试试放宽筛选条件（关键词、出发/到达时段、总历时、总中转次数或换乘时间上下限）。</div>`;
         updateResultCount();
         return;
     }
@@ -356,6 +417,7 @@ async function exportRoutes() {
             '中转次数',
             '总历时',
             '总换乘等待(分钟)',
+            '路线最低价(元)',
             '程',
             '车次',
             '出发站',
@@ -367,6 +429,7 @@ async function exportRoutes() {
             '换乘站',
             '同站换乘等待(分钟)',
             '同车换乘',
+            '本程最低价(元)',
         ],
     ];
     routes.forEach((route, idx) => {
@@ -377,6 +440,7 @@ async function exportRoutes() {
                 route.transfer_count,
                 formatDuration(route.total_minutes),
                 route.total_wait_minutes,
+                route.total_min_price ?? '',
                 legIndex + 1,
                 leg.train_code,
                 leg.from_station,
@@ -388,6 +452,7 @@ async function exportRoutes() {
                 transfer ? transfer.station : '',
                 transfer ? transfer.wait_minutes : '',
                 transfer ? (transfer.same_train ? '是' : '否') : '',
+                leg.min_price ?? '',
             ]);
         });
     });
@@ -635,6 +700,24 @@ export function render(container) {
         <span class="time-range-label">分钟</span>
         <button type="button" class="tog" data-mt-wait-reset title="恢复默认：换乘时间 ≥ ${DEFAULT_MIN_TRANSFER} 分钟且 ≤ ${DEFAULT_MAX_TRANSFER} 分钟">默认</button>
       </div>
+      <div class="fgroup collapsible-filter">
+        <button type="button" class="filter-toggle" data-toggle-time-filter aria-expanded="${M.timeFilterOpen ? 'true' : 'false'}" title="点击展开/收起出发、到达时间筛选（精确到 hh:mm，起止均包含边界；起始晚于结束按跨午夜处理）">
+          <span class="lbl">出发 / 到达时段</span>
+          <span class="filter-summary" data-filter-summary>${esc(timeFilterSummary())}</span>
+          <span class="filter-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="filter-body time-range-group" data-time-filter-body ${M.timeFilterOpen ? '' : 'hidden'}>
+          <span class="time-range-label">出发</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-mt-start-from value="${esc(M.startFrom)}" aria-label="出发时间起" title="点击选择出发时间起（HH:mm）">
+          <span class="time-sep">–</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-mt-start-to value="${esc(M.startTo)}" aria-label="出发时间止" title="点击选择出发时间止（HH:mm）">
+          <span class="time-range-label" style="margin-left:4px">到达</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-mt-arrive-from value="${esc(M.arriveFrom)}" aria-label="到达时间起" title="点击选择到达时间起（HH:mm）">
+          <span class="time-sep">–</span>
+          <input type="text" class="time-input" placeholder="--:--" maxlength="5" data-mt-arrive-to value="${esc(M.arriveTo)}" aria-label="到达时间止" title="点击选择到达时间止（HH:mm）">
+          <button type="button" class="tog" data-mt-clear-time title="清空出发/到达时间筛选">清除</button>
+        </div>
+      </div>
       <div class="fgroup" title="按全程总历时筛选，支持 hh:mm（如 12:30）或小时数（如 12.5）；留空表示不限，含边界">
         <span class="lbl">总历时</span>
         <input type="text" class="duration-input" data-mt-duration-min placeholder="--:--" maxlength="6" value="${esc(M.durationMin)}" aria-label="最短总历时" title="点击选择或输入最短总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
@@ -719,6 +802,42 @@ export function render(container) {
         updateWarning();
         maybeScheduleRequery();
     });
+
+    const timeToggle = filterbar.querySelector('[data-toggle-time-filter]');
+    timeToggle?.addEventListener('click', () => {
+        M.timeFilterOpen = !M.timeFilterOpen;
+        syncTimeFilterUi();
+    });
+    const timeBindings = [
+        ['[data-mt-start-from]', 'startFrom'],
+        ['[data-mt-start-to]', 'startTo'],
+        ['[data-mt-arrive-from]', 'arriveFrom'],
+        ['[data-mt-arrive-to]', 'arriveTo'],
+    ];
+    for (const [selector, key] of timeBindings) {
+        const input = filterbar.querySelector(selector);
+        if (!input) continue;
+        input.addEventListener('change', () => {
+            const normalized = normalizeTimeText(input.value);
+            input.value = normalized;
+            M[key] = normalized;
+            syncTimeFilterUi();
+            renderResult();
+        });
+    }
+    filterbar.querySelector('[data-mt-clear-time]')?.addEventListener('click', () => {
+        M.startFrom = '';
+        M.startTo = '';
+        M.arriveFrom = '';
+        M.arriveTo = '';
+        for (const [selector] of timeBindings) {
+            const input = filterbar.querySelector(selector);
+            if (input) input.value = '';
+        }
+        syncTimeFilterUi();
+        renderResult();
+    });
+    syncTimeFilterUi();
 
     const durMinInput = filterbar.querySelector('[data-mt-duration-min]');
     const durMaxInput = filterbar.querySelector('[data-mt-duration-max]');

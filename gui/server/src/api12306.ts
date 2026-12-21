@@ -1547,7 +1547,19 @@ type RawCityTrain = {
     start_time: string;
     arrive_time: string;
     lishi: string;
+    min_price: number | null;
 };
+
+// 单程最低价：优先有票席别的最低价；没有有票席别时退回任意有价席别的最低价
+function lowestLegPrice(prices: Price[]): number | null {
+    const valid = prices
+        .map((p) => ({ price: Number(p.price), num: p.num }))
+        .filter((p) => Number.isFinite(p.price) && p.price > 0);
+    if (!valid.length) return null;
+    const available = valid.filter((p) => ticketStatusKind(p.num) === 'available');
+    const pool = available.length ? available : valid;
+    return Math.round(Math.min(...pool.map((p) => p.price)) * 10) / 10;
+}
 
 // 12306 余票查询会按城市范围返回多个车站，这里保留实际上下车站，由调用方按需精确筛选
 async function queryCityTrainRows(
@@ -1618,6 +1630,12 @@ async function queryCityTrainRows(
         const key = `${trainCode}|${trainNo}|${actualFromName}|${actualToName}|${startTime}|${arriveTime}`;
         if (seen.has(key)) continue;
         seen.add(key);
+        const prices = extractPrices(
+            ticket.yp_info_new || ticket.yp_info,
+            ticket.seat_discount_info,
+            ticket
+        );
+        applyWaitlistStatus(prices, ticket);
         rows.push({
             train_code: trainCode,
             train_no: trainNo,
@@ -1630,6 +1648,7 @@ async function queryCityTrainRows(
             start_time: startTime,
             arrive_time: arriveTime,
             lishi,
+            min_price: lowestLegPrice(prices),
         });
     }
     return rows;
@@ -2014,6 +2033,11 @@ function multiOutputRoute(legs: MultiEdge[]): MultiTransferRoute {
     const first = legs[0];
     const last = legs[legs.length - 1];
     const totalMinutes = last.arrAbs - first.depAbs;
+    const legPrices = legs.map((leg) => (typeof leg.min_price === 'number' ? leg.min_price : null));
+    const totalMinPrice =
+        legPrices.length && legPrices.every((price): price is number => price !== null)
+            ? roundPrice(legPrices.reduce((sum, price) => sum + price, 0))
+            : null;
     return {
         legs: legs.map((leg) => ({
             train_code: leg.train_code,
@@ -2029,6 +2053,7 @@ function multiOutputRoute(legs: MultiEdge[]): MultiTransferRoute {
             arrive_date: leg.arrive_date,
             arrive_time: leg.arrive_time,
             lishi: leg.lishi,
+            min_price: typeof leg.min_price === 'number' ? leg.min_price : null,
         })),
         transfers,
         transfer_count: transfers.length,
@@ -2039,6 +2064,7 @@ function multiOutputRoute(legs: MultiEdge[]): MultiTransferRoute {
         total_minutes: totalMinutes,
         total_lishi: minutesToHhmm(totalMinutes),
         total_wait_minutes: transfers.reduce((sum, item) => sum + item.wait_minutes, 0),
+        total_min_price: totalMinPrice,
     };
 }
 
