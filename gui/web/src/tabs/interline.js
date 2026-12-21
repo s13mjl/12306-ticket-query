@@ -842,10 +842,10 @@ export function render(container, context) {
         </button>
         <div class="filter-body duration-range-group" data-filter-body="duration" hidden>
           <span class="time-range-label">最短</span>
-          <input type="text" class="duration-input" placeholder="hh:mm" maxlength="6" data-duration-min aria-label="最短总历时" title="支持 hh:mm（如 02:30）或小时数（如 2.5）">
+          <input type="text" class="duration-input" placeholder="--:--" maxlength="6" data-duration-min aria-label="最短总历时" title="点击选择或输入最短总历时：支持 hh:mm（如 02:30）或小时数（如 2.5）">
           <span class="time-sep">–</span>
           <span class="time-range-label">最长</span>
-          <input type="text" class="duration-input" placeholder="hh:mm" maxlength="6" data-duration-max aria-label="最长总历时" title="支持 hh:mm（如 08:00）或小时数（如 8）">
+          <input type="text" class="duration-input" placeholder="--:--" maxlength="6" data-duration-max aria-label="最长总历时" title="点击选择或输入最长总历时：支持 hh:mm（如 08:00）或小时数（如 8）">
           <button type="button" class="tog" data-clear-duration title="清空总历时筛选">清除</button>
         </div>
       </div>

@@ -2,6 +2,7 @@ import { api } from '../api.js';
 import { on, state } from '../state.js';
 import { createStationField } from '../station-picker.js';
 import { openRouteFavoritesMenu } from '../route-favorites.js';
+import { enhanceTimeInputs } from '../time-picker.js';
 import {
     addDaysStr,
     downloadExportFile,
@@ -636,9 +637,9 @@ export function render(container) {
       </div>
       <div class="fgroup" title="按全程总历时筛选，支持 hh:mm（如 12:30）或小时数（如 12.5）；留空表示不限，含边界">
         <span class="lbl">总历时</span>
-        <input type="text" class="duration-input" data-mt-duration-min placeholder="最短" maxlength="6" value="${esc(M.durationMin)}" aria-label="最短总历时" title="最短总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
+        <input type="text" class="duration-input" data-mt-duration-min placeholder="--:--" maxlength="6" value="${esc(M.durationMin)}" aria-label="最短总历时" title="点击选择或输入最短总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
         <span class="time-sep">–</span>
-        <input type="text" class="duration-input" data-mt-duration-max placeholder="最长" maxlength="6" value="${esc(M.durationMax)}" aria-label="最长总历时" title="最长总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
+        <input type="text" class="duration-input" data-mt-duration-max placeholder="--:--" maxlength="6" value="${esc(M.durationMax)}" aria-label="最长总历时" title="点击选择或输入最长总历时：支持 hh:mm（如 12:30）或小时数（如 12.5）">
       </div>
       <div class="fgroup" title="按总中转次数筛选（含边界）；留空表示不限">
         <span class="lbl">总中转次数</span>
@@ -766,6 +767,8 @@ export function render(container) {
             }
         });
     }
+
+    enhanceTimeInputs(filterbar);
 
     const filterInput = filterbar.querySelector('[data-mt-filter]');
     filterInput.addEventListener('input', () => {

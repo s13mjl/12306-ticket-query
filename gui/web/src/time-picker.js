@@ -1,8 +1,9 @@
-import { esc } from './ui.js';
+import { esc, normalizeDurationText } from './ui.js';
 
 const ROW_HEIGHT = 24;
 const WHEEL_THRESHOLD = 60;
 const HOURS = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const DURATION_HOURS = Array.from({ length: 100 }, (_, i) => String(i).padStart(2, '0'));
 const MINUTES = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
 
 let activePicker = null;
@@ -27,6 +28,16 @@ export function normalizeTimeText(value) {
     return parsed ? `${parsed.hour}:${parsed.minute}` : '';
 }
 
+// 总历时：支持 hh:mm（小时可超过 23）、小数小时（2.5）、x小时y分 等写法，统一解析为 { hour, minute }
+function parseDurationParts(value) {
+    const raw = String(value ?? '').trim();
+    if (!raw) return null;
+    const normalized = normalizeDurationText(raw);
+    if (!normalized) return null;
+    const [hour, minute] = normalized.split(':');
+    return { hour, minute };
+}
+
 export function closeActiveTimePicker() {
     if (activePicker) {
         const picker = activePicker;
@@ -35,13 +46,23 @@ export function closeActiveTimePicker() {
     }
 }
 
-function enhanceTimeInput(input) {
+function enhanceTimeInput(input, options = {}) {
+    const isDuration = options.mode === 'duration';
+    const parseParts = isDuration ? parseDurationParts : parseTimeText;
+    const normalizeText = (value) => {
+        const parsed = parseParts(value);
+        return parsed ? `${parsed.hour}:${parsed.minute}` : '';
+    };
+    const hourValues = isDuration ? DURATION_HOURS : HOURS;
+
     input.setAttribute('autocomplete', 'off');
     input.setAttribute('spellcheck', 'false');
-    input.setAttribute('inputmode', 'numeric');
-    input.maxLength = 5;
+    if (!isDuration) {
+        input.setAttribute('inputmode', 'numeric');
+        input.maxLength = 5;
+    }
     if (!input.getAttribute('placeholder')) input.placeholder = '--:--';
-    let lastValid = normalizeTimeText(input.value);
+    let lastValid = normalizeText(input.value);
     let popup = null;
     let currentHour = null;
     let currentMinute = null;
@@ -87,7 +108,7 @@ function enhanceTimeInput(input) {
         const changed = input.value !== nextValue;
         input.value = nextValue;
         lastValid = nextValue;
-        const parsed = parseTimeText(nextValue);
+        const parsed = parseParts(nextValue);
         currentHour = parsed ? parsed.hour : null;
         currentMinute = parsed ? parsed.minute : null;
         highlightSelected();
@@ -148,13 +169,13 @@ function enhanceTimeInput(input) {
     const openPopup = () => {
         if (popup) return;
         closeActiveTimePicker();
-        const parsed = parseTimeText(input.value);
+        const parsed = parseParts(input.value);
         currentHour = parsed ? parsed.hour : null;
         currentMinute = parsed ? parsed.minute : null;
 
         popup = document.createElement('div');
         popup.className = 'time-pop';
-        const hourBuilt = buildColumn('hour', HOURS);
+        const hourBuilt = buildColumn('hour', hourValues);
         const minuteBuilt = buildColumn('minute', MINUTES);
         hourCol = hourBuilt.col;
         minuteCol = minuteBuilt.col;
@@ -202,16 +223,12 @@ function enhanceTimeInput(input) {
         const before = input.value;
         let next = '';
         if (raw) {
-            const parsed = parseTimeText(raw);
-            if (parsed) {
-                next = `${parsed.hour}:${parsed.minute}`;
-            } else {
-                next = lastValid || '';
-            }
+            const normalized = normalizeText(raw);
+            next = normalized || lastValid || '';
         }
         input.value = next;
         lastValid = next;
-        const parsed = parseTimeText(next);
+        const parsed = parseParts(next);
         currentHour = parsed ? parsed.hour : null;
         currentMinute = parsed ? parsed.minute : null;
         highlightSelected();
@@ -221,17 +238,17 @@ function enhanceTimeInput(input) {
     };
 
     input.addEventListener('focus', () => {
-        lastValid = normalizeTimeText(input.value);
+        lastValid = normalizeText(input.value);
         openPopup();
     });
     input.addEventListener('click', () => {
         if (!popup) {
-            lastValid = normalizeTimeText(input.value);
+            lastValid = normalizeText(input.value);
             openPopup();
         }
     });
     input.addEventListener('input', () => {
-        const parsed = parseTimeText(input.value);
+        const parsed = parseParts(input.value);
         if (popup && parsed) {
             currentHour = parsed.hour;
             currentMinute = parsed.minute;
@@ -256,6 +273,11 @@ export function enhanceTimeInputs(container) {
     container.querySelectorAll('input.time-input').forEach((input) => {
         if (input.dataset.timeEnhanced === '1') return;
         input.dataset.timeEnhanced = '1';
-        enhanceTimeInput(input);
+        enhanceTimeInput(input, { mode: 'clock' });
+    });
+    container.querySelectorAll('input.duration-input').forEach((input) => {
+        if (input.dataset.timeEnhanced === '1') return;
+        input.dataset.timeEnhanced = '1';
+        enhanceTimeInput(input, { mode: 'duration' });
     });
 }
