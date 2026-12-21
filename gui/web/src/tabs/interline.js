@@ -53,6 +53,7 @@ const I = {
         sort: 'startTime-asc',
     },
     calendar: { signature: '', loading: false, days: [], meta: null, error: null },
+    calendarActive: false,
 };
 
 const FLAG_DEFS = [
@@ -300,12 +301,12 @@ function calendarRange(selected) {
 function renderCalendar() {
     const box = I.els.calendar;
     if (!box) return;
-    if (!I.meta) {
+    if (!I.calendarActive || !I.from || !I.to) {
         box.innerHTML = '';
         return;
     }
     const range = calendarRange(I.date);
-    const sig = `${I.meta.from.code}|${I.meta.to.code}|${I.meta.middle?.code || ''}|${
+    const sig = `${I.from.code}|${I.to.code}|${I.middle?.code || ''}|${
         I.showWZ ? '1' : '0'
     }|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
@@ -349,10 +350,10 @@ function renderCalendar() {
 }
 
 async function loadCalendar({ force = false } = {}) {
-    if (!I.meta) return;
+    if (!I.calendarActive || !I.from || !I.to) return;
     const range = calendarRange(I.date);
-    const middleCode = I.meta.middle?.code || '';
-    const sig = `${I.meta.from.code}|${I.meta.to.code}|${middleCode}|${
+    const middleCode = I.middle?.code || '';
+    const sig = `${I.from.code}|${I.to.code}|${middleCode}|${
         I.showWZ ? '1' : '0'
     }|${range.start}|${range.end}`;
     if (!force && I.calendar.signature === sig) {
@@ -367,8 +368,8 @@ async function loadCalendar({ force = false } = {}) {
         const data = await api('/api/interline-price-calendar', {
             method: 'POST',
             body: {
-                from: I.meta.from.code,
-                to: I.meta.to.code,
+                from: I.from.code,
+                to: I.to.code,
                 middleStation: middleCode,
                 showWZ: I.showWZ,
                 startDate: range.start,
@@ -531,6 +532,7 @@ async function runQuery({ recordHistory = true } = {}) {
     }
     I.loading = true;
     I.error = null;
+    I.calendarActive = true;
     I.expanded.clear();
     renderTable();
     renderStatus();
@@ -588,9 +590,9 @@ async function runQuery({ recordHistory = true } = {}) {
         I.results = null;
         I.meta = null;
         I.error = error.message;
-        renderCalendar();
         renderTable();
         renderStatus();
+        void loadCalendar({ force: false });
     }
 }
 
@@ -940,7 +942,7 @@ export function render(container, context) {
     renderCalendar();
     renderTable();
     renderStatus();
-    if (I.results && !params) void loadCalendar({ force: false });
+    if (I.calendarActive && I.from && I.to && !params) void loadCalendar({ force: false });
     if (params) {
         void runQuery({ recordHistory: true });
     }

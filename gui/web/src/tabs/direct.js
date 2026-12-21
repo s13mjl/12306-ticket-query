@@ -56,6 +56,7 @@ const S = {
         sort: 'startTime-asc',
     },
     calendar: { signature: '', loading: false, days: [], meta: null, error: null },
+    calendarActive: false,
     autoEnabled: true,
     countdown: 30,
     timer: null,
@@ -279,12 +280,12 @@ function stopStayText(stop, index, total) {
 function renderCalendar() {
     const box = S.els.calendar;
     if (!box) return;
-    if (!S.meta) {
+    if (!S.calendarActive || !S.from || !S.to) {
         box.innerHTML = '';
         return;
     }
     const range = calendarRange(S.date);
-    const sig = `${S.meta.from.code}|${S.meta.to.code}|${range.start}|${range.end}`;
+    const sig = `${S.from.code}|${S.to.code}|${range.start}|${range.end}`;
     const activeSig = S.calendar.signature === sig;
     const days = activeSig ? S.calendar.days : [];
     const loading = S.calendar.loading || !activeSig;
@@ -323,9 +324,9 @@ function renderCalendar() {
 }
 
 async function loadCalendar({ force = false } = {}) {
-    if (!S.meta) return;
+    if (!S.calendarActive || !S.from || !S.to) return;
     const range = calendarRange(S.date);
-    const sig = `${S.meta.from.code}|${S.meta.to.code}|${range.start}|${range.end}`;
+    const sig = `${S.from.code}|${S.to.code}|${range.start}|${range.end}`;
     if (!force && S.calendar.signature === sig) {
         if (S.calendar.days.length || S.calendar.loading) {
             renderCalendar();
@@ -338,8 +339,8 @@ async function loadCalendar({ force = false } = {}) {
         const data = await api('/api/price-calendar', {
             method: 'POST',
             body: {
-                from: S.meta.from.code,
-                to: S.meta.to.code,
+                from: S.from.code,
+                to: S.to.code,
                 startDate: range.start,
                 endDate: range.end,
             },
@@ -985,6 +986,7 @@ async function runQuery({ recordHistory = true, auto = false } = {}) {
     }
     const seq = ++S.querySeq;
     S.loading = true;
+    S.calendarActive = true;
     if (!auto) {
         S.error = null;
         S.expandedKey = null;
@@ -1048,7 +1050,7 @@ async function runQuery({ recordHistory = true, auto = false } = {}) {
             clearTimer();
             renderTable();
             renderStatus();
-            renderCalendar();
+            void loadCalendar({ force: false });
         }
     }
 }
@@ -1261,10 +1263,8 @@ export function render(container, context) {
     renderCalendar();
     renderTable();
     renderStatus();
-    if (S.results) {
-        scheduleTimer();
-        if (!params) void loadCalendar({ force: false });
-    }
+    if (S.results) scheduleTimer();
+    if (S.calendarActive && S.from && S.to && !params) void loadCalendar({ force: false });
     if (params) {
         // 从收藏/历史/比价页跳转过来时，表单已经填好，自动执行查询
         S.from = S.fromPicker.getValue();
