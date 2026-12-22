@@ -410,7 +410,7 @@ function detailHtml(ticket, span) {
             </div>
         </div>`;
     } else {
-        inner = `<div class="detail-panel">点击“经停”查看该车次沿途停靠站。</div>`;
+        inner = `<div class="detail-panel">点击该行查看该车次沿途停靠站。</div>`;
     }
     return `<tr class="detail-row"><td colspan="${span}">${inner}</td></tr>`;
 }
@@ -480,7 +480,6 @@ function renderTable() {
                 ${seatCells}
                 <td><div class="tags">${tags || '<span class="tg gray">/</span>'}</div></td>
                 <td class="ops">
-                  <button data-action="toggle" data-code="${esc(ticket.start_train_code)}">${expanded ? '收起' : '经停'}</button>
                   <button data-action="monitor" data-code="${esc(ticket.start_train_code)}">监控</button>
                   <button data-action="fav-train" data-code="${esc(ticket.start_train_code)}">收藏</button>
                   <a href="${esc(buyUrl)}" target="_blank" rel="noopener noreferrer">12306</a>
