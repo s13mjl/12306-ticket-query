@@ -33,7 +33,24 @@ export function seatInfo(num) {
     if (v === '候补') {
         return { kind: 'hou', short: '候补', full: '候补', available: false };
     }
+    if (v === '未起售') {
+        return { kind: 'presale', short: '未起售', full: '未起售', available: false };
+    }
+    if (v === '停售') {
+        return { kind: 'no', short: '停售', full: '暂停发售', available: false };
+    }
     return { kind: 'no', short: '无', full: '无票', available: false };
+}
+
+export function saleHintHtml(ticket, inline = false) {
+    if (!ticket || (ticket.sale_state !== 'not_sale' && ticket.sale_state !== 'suspended')) return '';
+    const text = ticket.sale_text || (ticket.sale_state === 'suspended' ? '暂停发售' : '未起售');
+    const cls = `sale-hint${inline ? ' inline' : ''}${
+        ticket.sale_state === 'suspended' ? ' suspended' : ''
+    }`;
+    const tag = inline ? 'span' : 'div';
+    const tip = ticket.sale_at ? `${text}（${ticket.sale_at}）` : text;
+    return `<${tag} class="${cls}" title="${esc(tip)}">${esc(text)}</${tag}>`;
 }
 
 export function statusTextOfSeat(num) {

@@ -5,6 +5,7 @@ import type {
     MultiTransferTransfer,
     Price,
     RouteStationInfo,
+    SaleState,
     StationData,
     StationSummary,
     TicketInfo,
@@ -117,6 +118,10 @@ export function formatTicketStatus(num: string | undefined | null): string {
             return '无票';
         case '候补':
             return '候补';
+        case '未起售':
+            return '未起售';
+        case '停售':
+            return '暂停发售';
         default:
             return `${value}票`;
     }
@@ -427,8 +432,79 @@ function computeDates(
     return { start_date: baseDate, arrive_date: arrive.toISOString().slice(0, 10) };
 }
 
+type TicketSaleInfo = {
+    sale_state: SaleState;
+    sale_text: string;
+    sale_at: string;
+};
+
+function parseSaleCompactDateTime(value: any): { at: string; clock: string } | null {
+    const match = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(String(value ?? '').trim());
+    if (!match) return null;
+    const date = `${match[1]}-${match[2]}-${match[3]}`;
+    if (!isValidDateStr(date)) return null;
+    const hour = parseInt(match[4], 10);
+    const minute = parseInt(match[5], 10);
+    if (hour > 23 || minute > 59) return null;
+    return { at: `${date} ${match[4]}:${match[5]}`, clock: `${match[4]}:${match[5]}` };
+}
+
+function cleanSaleButtonText(value: any): string {
+    return String(value ?? '')
+        .replace(/<br\s*\/?>/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function normalizeSaleButtonText(
+    button: string,
+    parsed: { clock: string } | null
+): string {
+    if (!button) return parsed ? `${parsed.clock}起售` : '未起售';
+    if (!/起售/.test(button)) return button;
+    const dateMatch = /(\d{1,2}月\d{1,2}日)/.exec(button);
+    if (parsed) {
+        return dateMatch ? `${dateMatch[1]} ${parsed.clock}起售` : `${parsed.clock}起售`;
+    }
+    return button.replace(
+        /(\d{1,2})点(\d{1,2})?分?起售/g,
+        (_all, hour: string, minute?: string) =>
+            `${hour.padStart(2, '0')}:${minute ? minute.padStart(2, '0') : '00'}起售`
+    );
+}
+
+// 12306 对未起售车次也会返回 houbu_train_flag=1，必须结合 canWebBuy / button_text_info / sale_time
+// 先判断销售状态，否则这些车次的所有席别会被误标成“候补”。
+function getTicketSaleInfo(ticketData: Record<string, any> | undefined): TicketSaleInfo {
+    const data = ticketData || {};
+    const canWebBuy = String(data.canWebBuy ?? '').trim();
+    const button = cleanSaleButtonText(data.button_text_info);
+    const buttonFlag = String(data['40'] ?? '').trim();
+    const isNotBuy = canWebBuy === 'IS_TIME_NOT_BUY';
+    const looksLikeSaleButton =
+        /起售/.test(button) && (buttonFlag.startsWith('4@') || buttonFlag.startsWith('5@'));
+    const looksLikeSuspended =
+        /暂停发售|运行图调整|停售/.test(button) || buttonFlag.startsWith('2@');
+    if (isNotBuy || looksLikeSaleButton) {
+        if (looksLikeSuspended && !/起售/.test(button)) {
+            return {
+                sale_state: 'suspended',
+                sale_text: button ? button.replace(/,/g, '，') : '暂停发售',
+                sale_at: '',
+            };
+        }
+        const parsed = parseSaleCompactDateTime(data.sale_time);
+        return {
+            sale_state: 'not_sale',
+            sale_text: normalizeSaleButtonText(button, parsed),
+            sale_at: parsed?.at || '',
+        };
+    }
+    return { sale_state: 'onsale', sale_text: '', sale_at: '' };
+}
+
 // 12306 在 houbu_train_flag=1 时只给车次级“可候补”标记，售罄席别仍返回“无”；
-// 除无座外，其余售罄席别都应显示为候补。
+// 除无座外，其余售罄席别都应显示为候补。未起售 / 暂停发售车次不允许进入候补判定。
 function applyWaitlistStatus(prices: Price[], ticketData: Record<string, any> | undefined): void {
     if (String(ticketData?.houbu_train_flag ?? '') !== '1') return;
     for (const price of prices) {
@@ -437,6 +513,21 @@ function applyWaitlistStatus(prices: Price[], ticketData: Record<string, any> | 
             price.num = '候补';
         }
     }
+}
+
+function applySaleStatus(
+    prices: Price[],
+    ticketData: Record<string, any> | undefined
+): TicketSaleInfo {
+    const info = getTicketSaleInfo(ticketData);
+    if (info.sale_state === 'not_sale') {
+        for (const price of prices) price.num = '未起售';
+    } else if (info.sale_state === 'suspended') {
+        for (const price of prices) price.num = '停售';
+    } else {
+        applyWaitlistStatus(prices, ticketData);
+    }
+    return info;
 }
 
 function parseTicketsInfo(
@@ -453,7 +544,7 @@ function parseTicketsInfo(
             ticket.seat_discount_info,
             ticket
         );
-        applyWaitlistStatus(prices, ticket);
+        const sale = applySaleStatus(prices, ticket);
         const dw_flag = extractDWFlags(ticket.dw_flag);
         const { start_date, arrive_date } = computeDates(
             ticket.start_train_date,
@@ -481,6 +572,9 @@ function parseTicketsInfo(
             to_station_telecode: ticket.to_station_telecode,
             prices,
             dw_flag,
+            sale_state: sale.sale_state,
+            sale_text: sale.sale_text,
+            sale_at: sale.sale_at,
         });
     }
     return result;
@@ -652,7 +746,7 @@ function parseInterlineTicketInfo(
     fallbackDate: string
 ): TicketInfo {
     const prices = extractPrices(raw.yp_info, raw.seat_discount_info, raw);
-    applyWaitlistStatus(prices, raw);
+    const sale = applySaleStatus(prices, raw);
     const lishi = raw.lishi || '00:00';
     const { start_date, arrive_date } = computeDates(
         raw.start_train_date || fallbackDate.replaceAll('-', ''),
@@ -674,6 +768,9 @@ function parseInterlineTicketInfo(
         to_station_telecode: raw.to_station_telecode,
         prices,
         dw_flag: extractDWFlags(raw.dw_flag),
+        sale_state: sale.sale_state,
+        sale_text: sale.sale_text,
+        sale_at: sale.sale_at,
     };
 }
 
@@ -1635,7 +1732,7 @@ async function queryCityTrainRows(
             ticket.seat_discount_info,
             ticket
         );
-        applyWaitlistStatus(prices, ticket);
+        applySaleStatus(prices, ticket);
         rows.push({
             train_code: trainCode,
             train_no: trainNo,
@@ -2366,6 +2463,7 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
 export type CalendarDayStatus =
     | 'available'
     | 'waitlist'
+    | 'presale'
     | 'none'
     | 'no_class'
     | 'error';
@@ -2407,12 +2505,18 @@ function summarizeCalendarDay(date: string, tickets: TicketInfo[]): CalendarDay 
     const waitlist = secondClass.filter(
         (x) => ticketStatusKind(x.price!.num) === 'waitlist'
     );
+    const presale = secondClass.filter(
+        (x) => x.ticket.sale_state === 'not_sale' || x.price!.num === '未起售'
+    );
     let pool = available;
     let status: CalendarDayStatus = 'available';
     if (available.length === 0) {
         if (waitlist.length > 0) {
             pool = waitlist;
             status = 'waitlist';
+        } else if (presale.length === secondClass.length) {
+            pool = secondClass;
+            status = 'presale';
         } else {
             pool = secondClass;
             status = 'none';
@@ -2429,7 +2533,9 @@ function summarizeCalendarDay(date: string, tickets: TicketInfo[]): CalendarDay 
             ? '有票'
             : status === 'waitlist'
               ? '候补'
-              : '无票';
+              : status === 'presale'
+                ? '未起售'
+                : '无票';
     return {
         date,
         price: best.price!.price || null,
@@ -2656,6 +2762,21 @@ function summarizeInterlineCalendarDay(date: string, plans: InterlineInfo[]): Ca
     const best = references.reduce((a, b) =>
         b.referencePrice! < a.referencePrice! ? b : a
     );
+    const allLegsNotSale = plans.every((plan) => {
+        const legs = (plan.ticketList || []).filter(Boolean);
+        return legs.length > 0 && legs.every((leg) => leg.sale_state === 'not_sale');
+    });
+    if (allLegsNotSale) {
+        return {
+            date,
+            price: best.referencePrice,
+            priceTrain: interlinePlanTrainLabel(best.plan),
+            status: 'presale',
+            statusText: '未起售',
+            trainCount: plans.length,
+            availableCount: 0,
+        };
+    }
     return {
         date,
         price: best.referencePrice,

@@ -28,6 +28,8 @@ export type Price = {
     discount: number | null;
 };
 
+export type SaleState = 'onsale' | 'not_sale' | 'suspended';
+
 export type TicketInfo = {
     train_no: string;
     start_train_code: string;
@@ -42,6 +44,9 @@ export type TicketInfo = {
     to_station_telecode: string;
     prices: Price[];
     dw_flag: string[];
+    sale_state?: SaleState;
+    sale_text?: string;
+    sale_at?: string;
 };
 
 export type InterlineInfo = {

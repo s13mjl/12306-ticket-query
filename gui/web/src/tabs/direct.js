@@ -18,6 +18,7 @@ import {
     normalizeDurationText,
     playBeep,
     priceMapOf,
+    saleHintHtml,
     saveTextFile,
     seatInfo,
     shortDateCN,
@@ -317,6 +318,7 @@ function renderCalendar() {
                 statusText = day.statusText || '';
                 if (day.status === 'available') statusClass = '';
                 else if (day.status === 'waitlist') statusClass = 'hou';
+                else if (day.status === 'presale') statusClass = 'pre';
                 else if (day.status === 'error') statusClass = 'err';
                 else statusClass = 'none';
             }
@@ -469,7 +471,7 @@ function renderTable() {
                 .join('');
             const hit = S.hits.has(ticket.start_train_code) ? 'hit-row' : '';
             const row = `<tr class="data-row ${expanded ? 'selected' : ''} ${hit}" data-code="${esc(ticket.start_train_code)}">
-                <td><span class="code link" data-action="toggle" data-code="${esc(ticket.start_train_code)}">${esc(ticket.start_train_code)}</span></td>
+                <td><span class="code link" data-action="toggle" data-code="${esc(ticket.start_train_code)}">${esc(ticket.start_train_code)}</span>${saleHintHtml(ticket)}</td>
                 <td class="station">${esc(ticket.from_station || S.meta.from.name)}</td>
                 <td class="time">${esc(ticket.start_time)}</td>
                 <td class="station">${esc(ticket.to_station || S.meta.to.name)}</td>

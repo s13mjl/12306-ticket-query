@@ -16,6 +16,7 @@ import {
     money,
     normalizeDurationText,
     priceMapOf,
+    saleHintHtml,
     seatInfo,
     shortDateCN,
     toast,
@@ -209,7 +210,7 @@ function legCompactHtml(leg) {
         })
         .join('');
     return `<td><div class="leg-compact">
-        <div class="leg-head"><span class="leg-code">${esc(leg.start_train_code)}</span><span class="leg-time">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</span></div>
+        <div class="leg-head"><span class="leg-code">${esc(leg.start_train_code)}</span><span class="leg-time">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</span>${saleHintHtml(leg, true)}</div>
         <div class="leg-seats">${seats || '<span class="station">—</span>'}</div>
     </div></td>`;
 }
@@ -221,7 +222,7 @@ function planDetailHtml(plan) {
       ${legs
           .map((leg, idx) => {
               const prices = leg.prices || [];
-              return `<div class="leg-title">第 ${idx + 1} 程：${esc(leg.start_train_code)} ${esc(leg.from_station)} ${esc(leg.start_time)} → ${esc(leg.to_station)} ${esc(leg.arrive_time)}（历时 ${esc(leg.lishi)}）</div>
+              return `<div class="leg-title">第 ${idx + 1} 程：${esc(leg.start_train_code)} ${esc(leg.from_station)} ${esc(leg.start_time)} → ${esc(leg.to_station)} ${esc(leg.arrive_time)}（历时 ${esc(leg.lishi)}）${saleHintHtml(leg, true)}</div>
               <table class="leg-table"><thead><tr><th>席别</th><th>票价</th><th>余票</th></tr></thead><tbody>
                 ${prices
                     .map((p) => {
@@ -340,6 +341,7 @@ function renderCalendar() {
                 statusText = day.statusText || '';
                 if (day.status === 'available') statusClass = '';
                 else if (day.status === 'waitlist') statusClass = 'hou';
+                else if (day.status === 'presale') statusClass = 'pre';
                 else if (day.status === 'error') statusClass = 'err';
                 else statusClass = 'none';
             }

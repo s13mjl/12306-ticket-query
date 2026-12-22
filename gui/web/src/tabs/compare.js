@@ -34,6 +34,7 @@ const C = {
 function statusBadge(day) {
     if (day.status === 'available') return `<span class="st ok">有票</span>`;
     if (day.status === 'waitlist') return `<span class="st hou">候补</span>`;
+    if (day.status === 'presale') return `<span class="st presale">未起售</span>`;
     if (day.status === 'error') return `<span class="st hou">查询失败</span>`;
     if (day.status === 'no_class') return `<span class="st no">无二等座</span>`;
     return `<span class="st no">${esc(day.statusText || '无票')}</span>`;
