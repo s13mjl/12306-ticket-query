@@ -821,6 +821,7 @@ export type InterlineQueryInput = {
     middleStation?: string;
     showWZ?: boolean;
     includeNoTicket?: boolean;
+    strictMiddleStation?: boolean;
     trainFilterFlags?: string;
     earliestStartTime?: number;
     latestStartTime?: number;
@@ -862,6 +863,14 @@ function isFullyAvailablePlan(legs: TicketInfo[]): boolean {
 function planFirstLegUnavailable(plan: InterlineInfo): boolean {
     const first = (plan.ticketList || [])[0];
     return Boolean(first) && !legHasAvailableSeat(first);
+}
+
+// 12306 官方按指定中转站查询时会带出同城其他站（如广州南）的方案，严格模式只保留所选中转站
+function planMatchesMiddleStation(plan: InterlineInfo, station: StationData): boolean {
+    const codeA = String(plan.middle_station_code || '').trim().toUpperCase();
+    const codeB = String(station.station_code || '').trim().toUpperCase();
+    if (codeA && codeB && codeA === codeB) return true;
+    return cleanStationName(plan.middle_station_name) === cleanStationName(station.station_name);
 }
 
 function interlinePlanKey(plan: InterlineInfo): string {
@@ -1396,7 +1405,11 @@ export async function queryInterline(q: InterlineQueryInput) {
         }
     }
     if (officialError && !combined.length) throw officialError;
-    const plans = selectInterlinePlans(combined, limitedNum, q.includeNoTicket !== false);
+    const scoped =
+        q.strictMiddleStation && middleStation
+            ? combined.filter((plan) => planMatchesMiddleStation(plan, middleStation))
+            : combined;
+    const plans = selectInterlinePlans(scoped, limitedNum, q.includeNoTicket !== false);
     return {
         date,
         from: toSummary(fromStation),
@@ -2846,6 +2859,7 @@ export type InterlinePriceCalendarInput = {
     from: string;
     to: string;
     middleStation?: string;
+    strictMiddle?: boolean;
     showWZ?: boolean;
     startDate: string;
     endDate: string;
@@ -2880,12 +2894,14 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
     if (cursor <= endDate) throw new Error('一次最多对比 15 天');
     const limitedNum = Math.min(10, Math.max(1, Number(q.limitedNum) || 10));
     const showWZ = Boolean(q.showWZ);
+    // 指定中转站时默认按所选中转站统计（过滤同城其他车站），与列表中「严格筛选-中转」一致
+    const strictMiddle = Boolean(middleStation) && q.strictMiddle !== false;
     const days: CalendarDay[] = [];
     for (let i = 0; i < dates.length; i++) {
         const date = dates[i];
         const key = `${fromStation.station_code}|${toStation.station_code}|${
             middleStation?.station_code || ''
-        }|${showWZ ? '1' : '0'}|${date}`;
+        }|${strictMiddle ? '1' : '0'}|${showWZ ? '1' : '0'}|${date}`;
         const cached = interlineCalendarCache.get(key);
         if (cached && Date.now() - cached.at < 120000) {
             days.push(cached.day);
@@ -2897,6 +2913,7 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                 from: fromStation.station_code,
                 to: toStation.station_code,
                 middleStation: middleStation?.station_code || '',
+                strictMiddleStation: strictMiddle,
                 showWZ,
                 includeNoTicket: false,
                 limitedNum,
@@ -2908,6 +2925,7 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                     from: fromStation.station_code,
                     to: toStation.station_code,
                     middleStation: middleStation?.station_code || '',
+                    strictMiddleStation: strictMiddle,
                     showWZ,
                     includeNoTicket: true,
                     limitedNum,

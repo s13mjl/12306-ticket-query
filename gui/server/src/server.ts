@@ -363,6 +363,7 @@ async function handleApi(
             from: body.from,
             to: body.to,
             middleStation: body.middleStation || '',
+            strictMiddle: body.strictMiddle !== false,
             showWZ: Boolean(body.showWZ),
             startDate: body.startDate,
             endDate: body.endDate,

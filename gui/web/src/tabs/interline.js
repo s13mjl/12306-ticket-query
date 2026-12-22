@@ -353,7 +353,7 @@ function renderCalendar() {
     const range = calendarRange(I.date);
     const sig = `${I.from.code}|${I.to.code}|${I.middle?.code || ''}|${
         I.showWZ ? '1' : '0'
-    }|${range.start}|${range.end}`;
+    }|${I.middle && I.filters.strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
     const days = activeSig ? I.calendar.days : [];
     const loading = I.calendar.loading || !activeSig;
@@ -399,9 +399,10 @@ async function loadCalendar({ force = false } = {}) {
     if (!I.calendarActive || !I.from || !I.to) return;
     const range = calendarRange(I.date);
     const middleCode = I.middle?.code || '';
+    const strictMiddle = Boolean(middleCode && I.filters.strictMiddle);
     const sig = `${I.from.code}|${I.to.code}|${middleCode}|${
         I.showWZ ? '1' : '0'
-    }|${range.start}|${range.end}`;
+    }|${strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
     if (!force && I.calendar.signature === sig) {
         if (I.calendar.days.length || I.calendar.loading) {
             renderCalendar();
@@ -417,6 +418,7 @@ async function loadCalendar({ force = false } = {}) {
                 from: I.from.code,
                 to: I.to.code,
                 middleStation: middleCode,
+                strictMiddle,
                 showWZ: I.showWZ,
                 startDate: range.start,
                 endDate: range.end,
@@ -1254,6 +1256,7 @@ export function render(container, context) {
             updateFilterControls();
             renderTable();
             renderStatus();
+            if (key === 'strictMiddle') void loadCalendar();
             return;
         }
         const clearTimeBtn = e.target.closest('[data-clear-time]');
