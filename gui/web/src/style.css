@@ -199,6 +199,8 @@ table.grid tbody tr:last-child td{border-bottom:0}
 .code{font-weight:700;font-size:14px;color:var(--text)}
 .code.link{color:var(--brand);cursor:pointer}
 .code.link:hover{text-decoration:underline}
+.station-link{color:var(--brand);cursor:pointer}
+.station-link:hover{text-decoration:underline}
 .time{font-weight:700;font-size:14px;font-variant-numeric:tabular-nums}
 .station{color:var(--muted);font-size:12px}
 .dur{font-variant-numeric:tabular-nums;font-weight:600}

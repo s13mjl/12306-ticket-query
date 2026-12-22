@@ -404,7 +404,7 @@ function detailHtml(ticket, span) {
                                 : index === stations.length - 1
                                   ? `${stop.arrive_time} 到`
                                   : `${stop.arrive_time} / ${stop.start_time}`;
-                        return `<div class="stop"><div class="n">${esc(stop.station_name)}</div><div class="t">${esc(timeLine)}</div><div class="stay">${esc(stopStayText(stop, index, stations.length))}</div></div>`;
+                        return `<div class="stop"><div class="n"><span class="station-link" data-action="station-timetable" data-station-name="${esc(stop.station_name)}" title="在时刻表查看 ${esc(stop.station_name)} 站时刻表">${esc(stop.station_name)}</span></div><div class="t">${esc(timeLine)}</div><div class="stay">${esc(stopStayText(stop, index, stations.length))}</div></div>`;
                     })
                     .join('')}
             </div>
@@ -471,11 +471,13 @@ function renderTable() {
                 .map((tag) => `<span class="tg ${tagClass(tag)}">${esc(tag)}</span>`)
                 .join('');
             const hit = S.hits.has(ticket.start_train_code) ? 'hit-row' : '';
+            const fromName = ticket.from_station || S.meta.from.name;
+            const toName = ticket.to_station || S.meta.to.name;
             const row = `<tr class="data-row ${expanded ? 'selected' : ''} ${hit}" data-code="${esc(ticket.start_train_code)}">
                 <td><span class="code link" data-action="timetable" data-code="${esc(ticket.start_train_code)}" title="在时刻表查看 ${esc(ticket.start_train_code)}">${esc(ticket.start_train_code)}</span>${saleHintHtml(ticket)}</td>
-                <td class="station">${esc(ticket.from_station || S.meta.from.name)}</td>
+                <td class="station"><span class="station-link" data-action="station-timetable" data-station-name="${esc(fromName)}" data-station-code="${esc(ticket.from_station_telecode || '')}" title="在时刻表查看 ${esc(fromName)} 站时刻表">${esc(fromName)}</span></td>
                 <td class="time">${esc(ticket.start_time)}</td>
-                <td class="station">${esc(ticket.to_station || S.meta.to.name)}</td>
+                <td class="station"><span class="station-link" data-action="station-timetable" data-station-name="${esc(toName)}" data-station-code="${esc(ticket.to_station_telecode || '')}" title="在时刻表查看 ${esc(toName)} 站时刻表">${esc(toName)}</span></td>
                 <td class="time">${esc(ticket.arrive_time)}${sameDay ? '' : '<small style="color:var(--muted);font-weight:400"> +' + (Math.round((new Date(ticket.arrive_date + 'T00:00:00Z') - new Date(ticket.start_date + 'T00:00:00Z')) / 86400000)) + '</small>'}</td>
                 <td class="dur">${esc(ticket.lishi)}<small>${esc(dayTag)}</small></td>
                 ${seatCells}
@@ -1049,6 +1051,32 @@ function defaultMonitorSeats(ticket) {
     return candidate ? [candidate] : [];
 }
 
+async function goStationTimetable(name, code) {
+    const stationName = String(name || '').trim();
+    if (!stationName) return;
+    let stationCode = String(code || '').trim();
+    if (!stationCode) {
+        // 经停站数据不带三字码，按站名查车站数据补上（服务端也支持直接传站名，查不到时兜底）
+        try {
+            const data = await api(`/api/stations/search?q=${encodeURIComponent(stationName)}`);
+            const items = data.items || [];
+            const exact =
+                items.find((it) => it.name === stationName) ||
+                items.find((it) => it.name === stationName.replace(/站$/, ''));
+            if (exact) stationCode = exact.code;
+        } catch {
+            // 忽略，退回按站名查询
+        }
+    }
+    ctx?.navigate('timetable', {
+        requery: {
+            mode: 'station',
+            station: { code: stationCode || stationName, name: stationName },
+            date: S.date,
+        },
+    });
+}
+
 async function handleTableAction(action, code) {
     const ticket = (S.results || []).find((t) => t.start_train_code === code);
     if (action === 'timetable' && code) {
@@ -1343,6 +1371,10 @@ export function render(container, context) {
         if (e.target.closest('a')) return;
         const actionEl = e.target.closest('[data-action]');
         if (actionEl) {
+            if (actionEl.dataset.action === 'station-timetable') {
+                void goStationTimetable(actionEl.dataset.stationName, actionEl.dataset.stationCode);
+                return;
+            }
             void handleTableAction(actionEl.dataset.action, actionEl.dataset.code);
             return;
         }
