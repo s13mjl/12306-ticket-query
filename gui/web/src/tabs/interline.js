@@ -56,6 +56,7 @@ const I = {
         onlyAvailable: false,
         strictFrom: true,
         strictTo: true,
+        strictMiddle: true,
         keywords: [],
         sort: 'startTime-asc',
     },
@@ -140,6 +141,12 @@ function isSameStation(ticketName, ticketCode, stationRef) {
     return normalize(ticketName) === normalize(stationRef.name);
 }
 
+function strictFilterKey(name) {
+    if (name === 'from') return 'strictFrom';
+    if (name === 'to') return 'strictTo';
+    return 'strictMiddle';
+}
+
 function planHasAvailableTickets(plan) {
     const legs = plan.ticketList || [];
     if (!legs.length) return false;
@@ -181,6 +188,17 @@ function getFilteredPlans() {
                     lastLeg.to_station || plan.end_station_name,
                     lastLeg.to_station_telecode || plan.end_station_code,
                     I.meta.to
+                )
+            ) {
+                return false;
+            }
+            if (
+                f.strictMiddle &&
+                I.meta.middle &&
+                !isSameStation(
+                    plan.middle_station_name,
+                    plan.middle_station_code,
+                    I.meta.middle
                 )
             ) {
                 return false;
@@ -277,6 +295,7 @@ function renderTable() {
         const strictParts = [];
         if (I.filters.strictFrom) strictParts.push('出发');
         if (I.filters.strictTo) strictParts.push('到达');
+        if (I.filters.strictMiddle && I.meta?.middle) strictParts.push('中转');
         const strictHint = strictParts.length
             ? `（当前启用了严格筛选：${strictParts.join(' + ')}，可尝试关闭它以包含附近车站）`
             : '';
@@ -567,7 +586,7 @@ function updateFilterControls() {
         btn.classList.toggle('on', btn.dataset.slot === I.filters.timeSlot);
     });
     bar.querySelectorAll('[data-strict]').forEach((btn) => {
-        const key = btn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
+        const key = strictFilterKey(btn.dataset.strict);
         btn.classList.toggle('on', Boolean(I.filters[key]));
     });
     const onlyAvailableCb = bar.querySelector('[data-only-available]');
@@ -1171,10 +1190,11 @@ export function render(container, context) {
         </div>
       </div>
       <label class="toglabel" title="只保留每一程都有余票的中转方案；默认不勾选时不按余票筛选"><input type="checkbox" data-only-available>只看有票</label>
-      <div class="fgroup strict-group" title="严格匹配站点：只保留第一程出发站 / 最后一程到达站与所选站点完全一致的中转方案，过滤同城附近车站；两个都取消则不限制">
+      <div class="fgroup strict-group" title="严格匹配站点：只保留第一程出发站 / 最后一程到达站 / 换乘站与所选站点完全一致的中转方案，过滤同城附近车站；全部取消则不限制">
         <span class="lbl">严格筛选</span>
         <button type="button" class="tog" data-strict="from">出发</button>
         <button type="button" class="tog" data-strict="to">到达</button>
+        <button type="button" class="tog" data-strict="middle" title="只保留换乘站与「中转」所填车站一致的方案（未填中转站时不生效）">中转</button>
       </div>
       <div class="multi-select keyword-multi" data-keyword-multi>
         <button type="button" class="ms-trigger keyword-trigger" data-keyword-trigger aria-haspopup="true" aria-expanded="false" title="从当前中转方案结果中选择车次或换乘站（可多选）">
@@ -1229,7 +1249,7 @@ export function render(container, context) {
         }
         const strictBtn = e.target.closest('[data-strict]');
         if (strictBtn) {
-            const key = strictBtn.dataset.strict === 'from' ? 'strictFrom' : 'strictTo';
+            const key = strictFilterKey(strictBtn.dataset.strict);
             I.filters[key] = !I.filters[key];
             updateFilterControls();
             renderTable();
