@@ -1,104 +1,40 @@
-# 12306-mcp
+# 12306 查票桌面版（GUI）
 
-![](https://img.shields.io/badge/typescript-blue.svg?logo=typescript&lable=typescript&logoColor=white&labelColor=192c3b&color=192c3b&style=flat-square)
-![](https://img.shields.io/github/license/Joooook/12306-mcp.svg?style=flat-square&color=000000)
+本项目已从原来的 MCP 服务改造为本地桌面查票工具：`Rust 托盘外壳 + 本地 Node 服务 + Web 前端`，打包为单个 `dist/12306-gui.exe`。
 
-A 12306 ticket search server based on the Model Context Protocol (MCP). The server provides a simple API interface that allows users to search for 12306 tickets.
+## 使用
 
-基于 Model Context Protocol (MCP) 的12306购票搜索服务器。提供了简单的API接口，允许大模型利用接口搜索12306购票信息。
+直接运行：
 
-## Features
-
-| 功能描述                 | 状态      |
-|----------------------|---------|
-| 查询12306购票信息          | ✅ 已完成   |
-| 过滤列车信息               | ✅ 已完成   |
-| 过站查询                 | ✅ 已完成   |
-| 中转查询                 | ✅ 已完成   |
-| 其余接口，欢迎提feature      | 🚧 计划内  |
-
-<img src="https://s2.loli.net/2025/04/15/UjbrG5esaSEmJxN.jpg" width=800px/>
-<img src="https://s2.loli.net/2025/04/15/rm1j8zX7sqiyafP.jpg" width=800px/>
-
-## Installation
-
-```bash
-git clone https://github.com/Joooook/12306-mcp.git
-npm i
+```text
+dist\12306-gui.exe
 ```
 
-## Quick Start
+启动后常驻系统托盘，并从本地浏览器打开界面；所有数据保存在本机 `%APPDATA%\12306-gui`。
 
-### CLI-stdio
-```bash
-npx -y 12306-mcp
+## 目录结构
+
+- `gui/web/`：前端页面（直达余票、中转查询、车次经停、多日比价、自动监控、收藏历史、时刻表、多次中转、起售时间等）
+- `gui/server/`：本地 Node 服务，负责 12306 查询代理、监控与本地存储
+- `gui/shell/`：Rust 托盘外壳，内嵌前端与服务，生成单 exe
+- `gui/scripts/`：构建、车站数据抓取、图标生成与 exe 发布脚本
+- `gui/data/stations.json`：内置全国车站数据
+- `interline-discovery-explained.html`：中转站搜索算法与请求量说明页
+
+## 构建
+
+```powershell
+cd gui
+npm install
+node scripts/build.mjs all
+cargo build --release --manifest-path shell/Cargo.toml
+node scripts/publish-exe.mjs
 ```
 
-### CLI-http
-```bash
-npx -y 12306-mcp --port [端口号]
-```
-
-指定 `--host` 或 `--port` 可启动 HTTP 服务。端口依次取自 `--port`、环境变量 `PORT` 和默认值 `8080`。仅设置 `PORT` 时仍使用 stdio。
-
-`/mcp` 支持 2025 年的 MCP 协议版本和 `2026-07-28` 版本。旧版 SSE 客户端可连接 `/sse`，并向 `/message` 发送消息。三个路径均兼容末尾的 `/`。
-
-HTTP 服务默认只允许来自 `localhost`、`127.0.0.1` 和 `[::1]` 的 Host 与
-Origin，本地访问无需额外配置白名单。
-
-使用 `--host 0.0.0.0` 只表示监听所有网络接口，不会自动允许远程 Host。
-通过 `--allowed-host` 添加服务收到的 Host 主机名或 IP 地址。浏览器请求携带 Origin 时，通过 `--allowed-origin` 添加网页来源的主机名。两项都省略协议和端口。
-
-```bash
-npx -y 12306-mcp --host 0.0.0.0 --port 8080 \
-  --allowed-host 10.8.5.154 mcp.example.com \
-  --allowed-origin client.example.com
-```
-
-`--allowed-origin` 仅用于校验请求来源。浏览器跨域调用还需由反向代理处理 CORS 预检（`OPTIONS`），并为允许的来源设置跨域响应头。普通 MCP 客户端通常只需配置 `--allowed-host`。
-
-### Runtime requirements
-
-The server requires Node.js 20 or newer. The `npm run debug` command runs
-MCP Inspector 2.0.0 through `npx`, which requires Node.js 22.19.0 or newer.
-
-### MCP server configuration
-
-```json
-{
-    "mcpServers": {
-        "12306-mcp": {
-            "command": "npx",
-            "args": [
-                "-y",
-                "12306-mcp"
-            ]
-        }
-    }
-}
-```
-
-### Docker-stdio
-```bash
-docker build . -t 12306-mcp
-docker run --rm -it 12306-mcp npx 12306-mcp
-```
-
-### Docker-http
-```bash
-docker build . -t 12306-mcp
-docker run -p 127.0.0.1:[your_port]:8080 -d 12306-mcp npx 12306-mcp --host 0.0.0.0 --port 8080
-```
-
-## Documentation
-
-- [服务原理详解](./docs/principle.md)  12306-MCP服务的工作原理
-- [架构图](./docs/architecture.md)  12306-MCP服务的架构图
-  ![12306-MCP 服务架构图](./docs/architecture.png)
-
-## Reference
-- [modelcontextprotocol/modelcontextprotocol](https://github.com/modelcontextprotocol/modelcontextprotocol)
-- [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk)
+输出文件：`dist/12306-gui.exe`。
 
 ## 说明
-本项目仅用于学习，欢迎催更。
+
+- 仅在本地查询 12306 公开数据，不存储账号信息。
+- 请合理控制查询频率；中转页的“搜索更多中转站”已刻意放慢请求节奏以避免触发 12306 风控。
+- 原 MCP 版本源码已移除；本项目基于原 `12306-mcp`（MIT License）改造，许可证见 `LICENSE`。
