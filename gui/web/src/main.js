@@ -69,13 +69,25 @@ function updateConn(ok) {
         : '<i class="bad"></i>连接中断，重连中…';
 }
 
-function switchTab(tab, params = {}) {
+function switchTab(tab, params = {}, options = {}) {
     if (!TABS[tab]) tab = 'direct';
     if (tab === currentTab && !params?.requery && !params?.force) {
         return;
     }
     currentTab = tab;
     state.activeTab = tab;
+    if (!options.fromHistory) {
+        try {
+            const historyState = { __ticketTab: tab };
+            if (options.replaceHistory || params?.force) {
+                window.history.replaceState(historyState, '', `#${tab}`);
+            } else {
+                window.history.pushState(historyState, '', `#${tab}`);
+            }
+        } catch {
+            // 忽略 history 异常
+        }
+    }
     closeActiveTimePicker();
     closeActiveRouteFavoritesMenu();
     navEl.querySelectorAll('button[data-tab]').forEach((btn) => {
@@ -96,6 +108,12 @@ function switchTab(tab, params = {}) {
         void refreshMonitors();
     }
 }
+
+// 浏览器前进/后退：回到之前打开过的标签页
+window.addEventListener('popstate', (event) => {
+    const targetTab = event.state?.__ticketTab;
+    switchTab(TABS[targetTab] ? targetTab : 'direct', {}, { fromHistory: true });
+});
 
 function handleMonitorHit(hit) {
     if (!hit) return;
@@ -157,7 +175,7 @@ async function boot() {
         applyTheme();
         updateNavBadge();
         connectEvents();
-        switchTab('direct', { force: true });
+        switchTab('direct', { force: true }, { replaceHistory: true });
     } catch (error) {
         view.innerHTML = `<div class="panel"><div class="error-box">无法加载应用数据：${esc(error.message)}</div><button type="button" class="primary-btn" id="boot-retry">重试</button></div>`;
         document.getElementById('boot-retry')?.addEventListener('click', () => void boot());
