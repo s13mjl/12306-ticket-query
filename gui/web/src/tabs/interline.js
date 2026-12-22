@@ -27,7 +27,6 @@ let rootEl = null;
 const I = {
     from: null,
     to: null,
-    middle: null,
     date: '',
     showWZ: false,
     limitedNum: 10,
@@ -39,7 +38,6 @@ const I = {
     expanded: new Set(),
     fromPicker: null,
     toPicker: null,
-    middlePicker: null,
     dateInput: null,
     els: {},
     filters: {
@@ -54,7 +52,8 @@ const I = {
         onlyAvailable: false,
         strictFrom: true,
         strictTo: true,
-        keywords: [],
+        trains: [],
+        middles: [],
         sort: 'startTime-asc',
     },
     expandedPanels: { time: false, duration: false },
@@ -92,12 +91,6 @@ function transferLabel(plan) {
     if (plan.same_train) return { text: '同车换乘', cls: 'green' };
     if (plan.same_station) return { text: '同站换乘', cls: '' };
     return { text: '换站换乘', cls: 'gold' };
-}
-
-function keywordFilterDisplay(values) {
-    if (!values || !values.length) return '车次 / 换乘站';
-    if (values.length <= 2) return values.join(' + ');
-    return `${values[0]} 等 ${values.length} 项`;
 }
 
 function computeFlags(plan) {
@@ -167,15 +160,16 @@ function getFilteredPlans() {
                 return false;
             }
         }
-        if (f.keywords.length) {
+        if (f.trains.length) {
             const codes = [
                 plan.start_train_code,
                 ...(plan.ticketList || []).map((t) => t.start_train_code),
             ];
-            const matchesKeyword = f.keywords.some(
-                (value) => codes.includes(value) || plan.middle_station_name === value
-            );
-            if (!matchesKeyword) return false;
+            if (!f.trains.some((value) => codes.includes(value))) return false;
+        }
+        if (f.middles.length) {
+            const middle = String(plan.middle_station_name || '').trim();
+            if (!f.middles.includes(middle)) return false;
         }
         return true;
     });
@@ -239,7 +233,7 @@ function planDetailHtml(plan) {
 function renderTable() {
     const box = I.els.table;
     if (!box) return;
-    renderKeywordOptions();
+    updateFilterMultiSelects();
     if (I.error) {
         box.innerHTML = `<div class="error-box">${esc(I.error)}</div>`;
         return;
@@ -313,7 +307,7 @@ function renderCalendar() {
         return;
     }
     const range = calendarRange(I.date);
-    const sig = `${I.from.code}|${I.to.code}|${I.middle?.code || ''}|${
+    const sig = `${I.from.code}|${I.to.code}|${
         I.showWZ ? '1' : '0'
     }|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
@@ -360,8 +354,7 @@ function renderCalendar() {
 async function loadCalendar({ force = false } = {}) {
     if (!I.calendarActive || !I.from || !I.to) return;
     const range = calendarRange(I.date);
-    const middleCode = I.middle?.code || '';
-    const sig = `${I.from.code}|${I.to.code}|${middleCode}|${
+    const sig = `${I.from.code}|${I.to.code}|${
         I.showWZ ? '1' : '0'
     }|${range.start}|${range.end}`;
     if (!force && I.calendar.signature === sig) {
@@ -378,7 +371,7 @@ async function loadCalendar({ force = false } = {}) {
             body: {
                 from: I.from.code,
                 to: I.to.code,
-                middleStation: middleCode,
+                middleStation: '',
                 showWZ: I.showWZ,
                 startDate: range.start,
                 endDate: range.end,
@@ -410,11 +403,11 @@ function renderStatus() {
       <div class="right"><span>导出：<button class="btn link" data-action="export-csv">CSV</button> / <button class="btn link" data-action="export-json">JSON</button></span></div>`;
 }
 
-function keywordOptionsFromResults() {
+function filterOptionsFromResults() {
     const trains = [];
-    const stations = [];
+    const middles = [];
     const seenTrains = new Set();
-    const seenStations = new Set();
+    const seenMiddles = new Set();
     for (const plan of I.results || []) {
         const codes = [plan.start_train_code, ...(plan.ticketList || []).map((t) => t.start_train_code)];
         for (const code of codes) {
@@ -423,71 +416,93 @@ function keywordOptionsFromResults() {
                 trains.push(code);
             }
         }
-        const station = plan.middle_station_name;
-        if (station && !seenStations.has(station)) {
-            seenStations.add(station);
-            stations.push(station);
+        const middle = String(plan.middle_station_name || '').trim();
+        if (middle && !seenMiddles.has(middle)) {
+            seenMiddles.add(middle);
+            middles.push(middle);
         }
     }
-    return { trains, stations };
+    return { trains, middles };
 }
 
-function keywordSignature() {
-    const { trains, stations } = keywordOptionsFromResults();
-    return `${trains.join('|')}##${stations.join('|')}`;
+function multiFilterDisplay(values, placeholder) {
+    if (!values || !values.length) return placeholder;
+    if (values.length <= 2) return values.join(' + ');
+    return `${values[0]} 等 ${values.length} 项`;
 }
 
-function updateKeywordTrigger() {
-    const multi = I.els.filterbar?.querySelector('[data-keyword-multi]');
+function updateMultiFilterTrigger(multi, values, placeholder, emptyTitle) {
     if (!multi) return;
-    const values = I.filters.keywords || [];
-    const valueEl = multi.querySelector('[data-keyword-value]');
-    const trigger = multi.querySelector('[data-keyword-trigger]');
-    if (valueEl) valueEl.textContent = keywordFilterDisplay(values);
+    const valueEl = multi.querySelector('.ms-value');
+    const trigger = multi.querySelector('.ms-trigger');
+    if (valueEl) valueEl.textContent = multiFilterDisplay(values, placeholder);
     if (trigger) {
         trigger.classList.toggle('active', values.length > 0);
-        trigger.title = values.length
-            ? `已选：${values.join('、')}（点击修改）`
-            : '从当前中转方案结果中选择车次或换乘站（可多选）';
+        trigger.title = values.length ? `已选：${values.join('、')}（点击修改）` : emptyTitle;
     }
 }
 
-function renderKeywordOptions() {
-    const multi = I.els.filterbar?.querySelector('[data-keyword-multi]');
+function renderMultiFilterOptions(multi, items, selected, optionAttr, emptyText, groupLabel) {
     if (!multi) return;
-    const box = multi.querySelector('[data-keyword-options]');
+    const box = multi.querySelector('[data-filter-options]');
     if (!box) return;
-    if (multi.dataset.optionsSignature !== keywordSignature()) {
-        const { trains, stations } = keywordOptionsFromResults();
-        const selected = new Set(I.filters.keywords || []);
-        if (!trains.length && !stations.length) {
-            box.innerHTML = `<div class="ms-empty">${I.results ? '当前查询结果为空，没有可选车次或换乘站' : '查询后可从结果中选择车次或换乘站'}</div>`;
+    const signature = `${I.results ? 'y' : 'n'}|${items.join('|')}`;
+    if (multi.dataset.optionsSignature !== signature) {
+        const selectedSet = new Set(selected);
+        if (!items.length) {
+            box.innerHTML = `<div class="ms-empty">${esc(emptyText)}</div>`;
         } else {
-            const renderOptions = (items) =>
-                items
-                    .map(
-                        (value) =>
-                            `<label class="ms-option ${selected.has(value) ? 'checked' : ''}"><input type="checkbox" data-keyword-option value="${esc(value)}" ${selected.has(value) ? 'checked' : ''}><span>${esc(value)}</span></label>`
-                    )
-                    .join('');
-            box.innerHTML = `${
-                trains.length
-                    ? `<div class="ms-group-title">车次（${trains.length}）</div><div class="kw-grid">${renderOptions(trains)}</div>`
-                    : ''
-            }${
-                stations.length
-                    ? `<div class="ms-group-title">换乘站（${stations.length}）</div><div class="kw-grid">${renderOptions(stations)}</div>`
-                    : ''
-            }`;
+            const options = items
+                .map(
+                    (value) =>
+                        `<label class="ms-option ${selectedSet.has(value) ? 'checked' : ''}"><input type="checkbox" ${optionAttr} value="${esc(value)}" ${selectedSet.has(value) ? 'checked' : ''}><span>${esc(value)}</span></label>`
+                )
+                .join('');
+            box.innerHTML = `<div class="ms-group-title">${esc(groupLabel)}（${items.length}）</div><div class="kw-grid">${options}</div>`;
         }
-        multi.dataset.optionsSignature = keywordSignature();
+        multi.dataset.optionsSignature = signature;
     }
-    const selected = new Set(I.filters.keywords || []);
-    box.querySelectorAll('[data-keyword-option]').forEach((checkbox) => {
-        checkbox.checked = selected.has(checkbox.value);
+    const selectedSet = new Set(selected);
+    box.querySelectorAll(`[${optionAttr}]`).forEach((checkbox) => {
+        checkbox.checked = selectedSet.has(checkbox.value);
         checkbox.closest('.ms-option')?.classList.toggle('checked', checkbox.checked);
     });
-    updateKeywordTrigger();
+}
+
+function updateFilterMultiSelects() {
+    const bar = I.els.filterbar;
+    if (!bar) return;
+    const { trains, middles } = filterOptionsFromResults();
+    const trainMulti = bar.querySelector('[data-train-multi]');
+    renderMultiFilterOptions(
+        trainMulti,
+        trains,
+        I.filters.trains || [],
+        'data-train-option',
+        I.results ? '当前查询结果为空，没有可选车次' : '查询后可从结果中选择车次',
+        '车次'
+    );
+    updateMultiFilterTrigger(
+        trainMulti,
+        I.filters.trains || [],
+        '车次',
+        '从当前中转结果中选择车次（可多选）'
+    );
+    const middleMulti = bar.querySelector('[data-middle-multi]');
+    renderMultiFilterOptions(
+        middleMulti,
+        middles,
+        I.filters.middles || [],
+        'data-middle-option',
+        I.results ? '当前查询结果为空，没有可选中转站' : '查询后可从结果中选择中转站',
+        '中转站'
+    );
+    updateMultiFilterTrigger(
+        middleMulti,
+        I.filters.middles || [],
+        '中转站',
+        '从当前中转结果中选择中转站（可多选）'
+    );
 }
 
 function formatClockRangeSummary(from, to) {
@@ -553,7 +568,7 @@ function updateFilterControls() {
     });
     const onlyAvailableCb = bar.querySelector('[data-only-available]');
     if (onlyAvailableCb) onlyAvailableCb.checked = Boolean(I.filters.onlyAvailable);
-    updateKeywordTrigger();
+    updateFilterMultiSelects();
     const sortSel = bar.querySelector('[data-sort]');
     if (sortSel) sortSel.value = I.filters.sort;
     const timeBindings = [
@@ -580,7 +595,6 @@ function updateFilterControls() {
 async function runQuery({ recordHistory = true } = {}) {
     I.from = I.fromPicker.getValue();
     I.to = I.toPicker.getValue();
-    I.middle = I.middlePicker.getValue();
     I.date = I.dateInput.value;
     if (!I.from || !I.to) {
         toast('请先选择出发站和到达站', 'error');
@@ -607,7 +621,7 @@ async function runQuery({ recordHistory = true } = {}) {
                 date: I.date,
                 from: I.from.code,
                 to: I.to.code,
-                middleStation: I.middle?.code || '',
+                middleStation: '',
                 showWZ: I.showWZ,
                 // 勾选“只看有票”时仅查询官方有票方案；默认同时补齐候补/无票联程
                 includeNoTicket: !I.filters.onlyAvailable,
@@ -616,17 +630,11 @@ async function runQuery({ recordHistory = true } = {}) {
         });
         I.results = data.plans || [];
         I.meta = { from: data.from, to: data.to, middle: data.middle, date: data.date };
-        if (I.filters.keywords.length) {
-            const available = new Set();
-            for (const plan of I.results) {
-                if (plan.start_train_code) available.add(plan.start_train_code);
-                for (const leg of plan.ticketList || []) {
-                    if (leg.start_train_code) available.add(leg.start_train_code);
-                }
-                if (plan.middle_station_name) available.add(plan.middle_station_name);
-            }
-            I.filters.keywords = I.filters.keywords.filter((value) => available.has(value));
-        }
+        const { trains, middles } = filterOptionsFromResults();
+        const trainSet = new Set(trains);
+        const middleSet = new Set(middles);
+        I.filters.trains = (I.filters.trains || []).filter((value) => trainSet.has(value));
+        I.filters.middles = (I.filters.middles || []).filter((value) => middleSet.has(value));
         I.lastUpdated = Date.now();
         I.loading = false;
         if (recordHistory) {
@@ -668,7 +676,6 @@ export function render(container, context) {
     if (params) {
         if (params.from) I.from = params.from;
         if (params.to) I.to = params.to;
-        if (params.middle) I.middle = params.middle;
         if (params.date) I.date = params.date;
     }
     if (!I.date || I.date < state.today) I.date = state.today;
@@ -705,19 +712,6 @@ export function render(container, context) {
     qgroup.appendChild(swapBtn);
     qgroup.appendChild(toField.field);
     querybar.appendChild(qgroup);
-
-    const middleField = createStationField({
-        label: '中转',
-        value: I.middle,
-        placeholder: '可选',
-        allowEmpty: true,
-        onChange: (v) => {
-            I.middle = v;
-        },
-    });
-    I.middlePicker = middleField.picker;
-    middleField.field.style.flex = '0 0 140px';
-    querybar.appendChild(middleField.field);
 
     const dateField = document.createElement('div');
     dateField.className = 'qfield date-field';
@@ -796,10 +790,6 @@ export function render(container, context) {
             I.toPicker.setValue(route.to);
             I.from = route.from;
             I.to = route.to;
-            if (I.middlePicker.getValue()) {
-                I.middlePicker.setValue(null);
-                I.middle = null;
-            }
             I.date = I.dateInput.value || I.date;
             toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
             void runQuery({ recordHistory: true });
@@ -857,13 +847,22 @@ export function render(container, context) {
         <button type="button" class="tog" data-strict="from">出发</button>
         <button type="button" class="tog" data-strict="to">到达</button>
       </div>
-      <div class="multi-select keyword-multi" data-keyword-multi>
-        <button type="button" class="ms-trigger keyword-trigger" data-keyword-trigger aria-haspopup="true" aria-expanded="false" title="从当前中转方案结果中选择车次或换乘站（可多选）">
-          <span class="ms-value" data-keyword-value>车次 / 换乘站</span>
+      <div class="multi-select keyword-multi" data-train-multi>
+        <button type="button" class="ms-trigger keyword-trigger" data-multi-trigger aria-haspopup="true" aria-expanded="false" title="从当前中转结果中选择车次（可多选）">
+          <span class="ms-value">车次</span>
           <span class="ms-arrow">▾</span>
         </button>
-        <div class="ms-menu keyword-menu" data-keyword-menu hidden>
-          <div data-keyword-options><div class="ms-empty">查询后可从结果中选择车次或换乘站</div></div>
+        <div class="ms-menu keyword-menu" data-multi-menu hidden>
+          <div data-filter-options><div class="ms-empty">查询后可从结果中选择车次</div></div>
+        </div>
+      </div>
+      <div class="multi-select keyword-multi" data-middle-multi>
+        <button type="button" class="ms-trigger keyword-trigger" data-multi-trigger aria-haspopup="true" aria-expanded="false" title="从当前中转结果中选择中转站（可多选）">
+          <span class="ms-value">中转站</span>
+          <span class="ms-arrow">▾</span>
+        </button>
+        <div class="ms-menu keyword-menu" data-multi-menu hidden>
+          <div data-filter-options><div class="ms-empty">查询后可从结果中选择中转站</div></div>
         </div>
       </div>
       <div class="sortbar">
@@ -981,41 +980,56 @@ export function render(container, context) {
             }
         });
     }
-    const keywordMulti = filterbar.querySelector('[data-keyword-multi]');
-    const keywordTrigger = keywordMulti.querySelector('[data-keyword-trigger]');
-    const keywordMenu = keywordMulti.querySelector('[data-keyword-menu]');
-    const onKeywordDocDown = (event) => {
-        if (!keywordMulti.contains(event.target)) closeKeywordMenu();
-    };
-    const onKeywordKeyDown = (event) => {
-        if (event.key === 'Escape') {
-            closeKeywordMenu();
-            keywordTrigger.focus();
+    const bindMultiFilter = ({ selector, optionAttr, filterKey }) => {
+        const multi = filterbar.querySelector(selector);
+        if (!multi) return;
+        const trigger = multi.querySelector('[data-multi-trigger]');
+        const menu = multi.querySelector('[data-multi-menu]');
+        const onDocDown = (event) => {
+            if (!multi.contains(event.target)) close();
+        };
+        const onKeyDown = (event) => {
+            if (event.key === 'Escape') {
+                close();
+                trigger.focus();
+            }
+        };
+        function close() {
+            if (menu.hidden) return;
+            menu.hidden = true;
+            trigger.setAttribute('aria-expanded', 'false');
+            document.removeEventListener('mousedown', onDocDown, true);
+            document.removeEventListener('keydown', onKeyDown);
         }
+        function open() {
+            menu.hidden = false;
+            trigger.setAttribute('aria-expanded', 'true');
+            document.addEventListener('mousedown', onDocDown, true);
+            document.addEventListener('keydown', onKeyDown);
+        }
+        trigger.addEventListener('click', () => {
+            if (menu.hidden) open();
+            else close();
+        });
+        multi.querySelector('[data-filter-options]').addEventListener('change', (event) => {
+            if (!event.target.matches(`[${optionAttr}]`)) return;
+            I.filters[filterKey] = Array.from(
+                multi.querySelectorAll(`[${optionAttr}]:checked`)
+            ).map((x) => x.value);
+            updateFilterMultiSelects();
+            renderTable();
+            renderStatus();
+        });
     };
-    function closeKeywordMenu() {
-        if (keywordMenu.hidden) return;
-        keywordMenu.hidden = true;
-        keywordTrigger.setAttribute('aria-expanded', 'false');
-        document.removeEventListener('mousedown', onKeywordDocDown, true);
-        document.removeEventListener('keydown', onKeywordKeyDown);
-    }
-    function openKeywordMenu() {
-        keywordMenu.hidden = false;
-        keywordTrigger.setAttribute('aria-expanded', 'true');
-        document.addEventListener('mousedown', onKeywordDocDown, true);
-        document.addEventListener('keydown', onKeywordKeyDown);
-    }
-    keywordTrigger.addEventListener('click', () => {
-        if (keywordMenu.hidden) openKeywordMenu();
-        else closeKeywordMenu();
+    bindMultiFilter({
+        selector: '[data-train-multi]',
+        optionAttr: 'data-train-option',
+        filterKey: 'trains',
     });
-    keywordMulti.querySelector('[data-keyword-options]').addEventListener('change', (event) => {
-        if (!event.target.matches('[data-keyword-option]')) return;
-        I.filters.keywords = Array.from(keywordMulti.querySelectorAll('[data-keyword-option]:checked')).map((x) => x.value);
-        updateKeywordTrigger();
-        renderTable();
-        renderStatus();
+    bindMultiFilter({
+        selector: '[data-middle-multi]',
+        optionAttr: 'data-middle-option',
+        filterKey: 'middles',
     });
     filterbar.querySelector('[data-sort]').addEventListener('change', (e) => {
         I.filters.sort = e.target.value;
