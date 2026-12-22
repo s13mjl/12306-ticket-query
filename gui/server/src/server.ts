@@ -8,6 +8,7 @@ import {
     getTodayShanghai,
     queryInterline,
     queryInterlinePriceCalendar,
+    queryInterlineTransferStations,
     queryMultiTransferRoutes,
     queryPriceCalendar,
     queryRouteStations,
@@ -278,6 +279,16 @@ async function handleApi(
         sendOk(res, result);
         return true;
     }
+    if (path === '/api/interline/transfer-stations' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await queryInterlineTransferStations({
+            date: body.date,
+            from: body.from,
+            to: body.to,
+        });
+        sendOk(res, result);
+        return true;
+    }
     if (path === '/api/interline' && method === 'POST') {
         const body = await readJsonBody(req);
         const result = await queryInterline({
@@ -285,6 +296,9 @@ async function handleApi(
             from: body.from,
             to: body.to,
             middleStation: body.middleStation || '',
+            middleStations: Array.isArray(body.middleStations)
+                ? body.middleStations.map((item: unknown) => String(item || ''))
+                : undefined,
             showWZ: Boolean(body.showWZ),
             includeNoTicket: body.includeNoTicket !== false,
             trainFilterFlags: body.trainFilterFlags || '',

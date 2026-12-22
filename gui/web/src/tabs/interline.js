@@ -31,10 +31,22 @@ const I = {
     showWZ: false,
     limitedNum: 10,
     results: null,
+    baseResults: null,
     meta: null,
     loading: false,
     error: null,
+    middleFilterLoading: false,
     lastUpdated: 0,
+    querySeq: 0,
+    middleSeq: 0,
+    queryRouteSig: '',
+    transferStations: [],
+    fallbackStations: [],
+    transferStationsQuerySig: '',
+    transferStationsSig: '',
+    transferStationsLoading: false,
+    transferStationsError: false,
+    transferStationsPartial: false,
     expanded: new Set(),
     fromPicker: null,
     toPicker: null,
@@ -168,8 +180,11 @@ function getFilteredPlans() {
             if (!f.trains.some((value) => codes.includes(value))) return false;
         }
         if (f.middles.length) {
-            const middle = String(plan.middle_station_name || '').trim();
-            if (!f.middles.includes(middle)) return false;
+            const middle = String(plan.middle_station_name || '').replace(/\s+/g, '');
+            const matched = f.middles.some(
+                (name) => String(name || '').replace(/\s+/g, '') === middle
+            );
+            if (!matched) return false;
         }
         return true;
     });
@@ -238,12 +253,16 @@ function renderTable() {
         box.innerHTML = `<div class="error-box">${esc(I.error)}</div>`;
         return;
     }
+    if (I.middleFilterLoading) {
+        box.innerHTML = `<div class="empty"><span class="spinner"></span> 正在加载所选中转站方案…</div>`;
+        return;
+    }
     if (!I.results && I.loading) {
         box.innerHTML = `<div class="empty"><span class="spinner"></span> 正在查询 12306 中转方案…</div>`;
         return;
     }
     if (!I.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>可选填中转站（留空由 12306 推荐），支持同车换乘、同站换乘、换站换乘。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>查询后可在下方「中转站」筛选器中多选所有可行中转站，支持同车换乘、同站换乘、换站换乘。</div>`;
         return;
     }
     const filtered = getFilteredPlans();
@@ -395,12 +414,177 @@ function renderStatus() {
     const filtered = getFilteredPlans();
     const updateText = I.loading
         ? '正在刷新…'
-        : I.lastUpdated
-          ? `数据更新于 ${fmtTime(I.lastUpdated)}`
-          : '尚未查询';
+        : I.middleFilterLoading
+          ? '正在加载所选中转站方案…'
+          : I.lastUpdated
+            ? `数据更新于 ${fmtTime(I.lastUpdated)}`
+            : '尚未查询';
     el.innerHTML = `<span><i class="dot"></i>${esc(updateText)}</span>
       <span>共 <span class="count">${total}</span> 个方案，已筛出 <span class="count">${filtered.length}</span> 个</span>
       <div class="right"><span>导出：<button class="btn link" data-action="export-csv">CSV</button> / <button class="btn link" data-action="export-json">JSON</button></span></div>`;
+}
+
+function middleStationsFromPlans(plans) {
+    const stations = [];
+    const seen = new Set();
+    for (const plan of plans || []) {
+        const name = String(plan.middle_station_name || '').trim();
+        if (!name || /[-→]/.test(name) || seen.has(name)) continue;
+        seen.add(name);
+        let code = String(plan.middle_station_code || '').trim().toUpperCase();
+        if (!/^[A-Z]{3}$/.test(code)) code = '';
+        stations.push({ code, name, city: '' });
+    }
+    return stations;
+}
+
+function allTransferStations() {
+    const map = new Map();
+    for (const station of I.transferStations || []) {
+        const name = String(station.name || '').trim();
+        if (!name) continue;
+        map.set(name, {
+            code: String(station.code || '').trim().toUpperCase(),
+            name,
+            city: station.city || '',
+        });
+    }
+    for (const station of I.fallbackStations || []) {
+        const existing = map.get(station.name);
+        if (!existing) map.set(station.name, { ...station });
+        else if (!existing.code && station.code) existing.code = station.code;
+    }
+    return [...map.values()];
+}
+
+function currentQuerySig() {
+    return I.from && I.to && I.date ? `${I.date}|${I.from.code}|${I.to.code}` : '';
+}
+
+function buildInterlineBody(middleCodes = []) {
+    return {
+        date: I.date,
+        from: I.from.code,
+        to: I.to.code,
+        middleStation: '',
+        middleStations: middleCodes,
+        showWZ: I.showWZ,
+        // 勾选“只看有票”时仅查询官方有票方案；默认同时补齐候补/无票联程
+        includeNoTicket: !I.filters.onlyAvailable,
+        limitedNum: I.limitedNum,
+    };
+}
+
+async function loadTransferStations(force = false) {
+    if (!I.from || !I.to || !I.date) return;
+    const sig = currentQuerySig();
+    if (!force && (I.transferStationsLoading || I.transferStationsSig === sig)) return;
+    if (I.transferStationsQuerySig !== sig) {
+        I.transferStationsQuerySig = sig;
+        I.transferStations = [];
+        I.transferStationsSig = '';
+        I.transferStationsPartial = false;
+        I.transferStationsError = false;
+    }
+    I.transferStationsLoading = true;
+    I.transferStationsError = false;
+    I.transferStationsPartial = false;
+    updateFilterMultiSelects();
+    try {
+        const data = await api('/api/interline/transfer-stations', {
+            method: 'POST',
+            body: { date: I.date, from: I.from.code, to: I.to.code },
+        });
+        if (currentQuerySig() !== sig) return;
+        I.transferStations = Array.isArray(data.stations) ? data.stations : [];
+        I.transferStationsPartial = Boolean(data.partial);
+        // 部分数据不记为已完成，下次打开筛选器或点重试时会再尝试补全
+        I.transferStationsSig = data.partial ? '' : sig;
+        I.transferStationsLoading = false;
+        I.transferStationsError = false;
+        updateFilterMultiSelects();
+        renderTable();
+        renderStatus();
+    } catch {
+        if (currentQuerySig() !== sig) return;
+        I.transferStationsLoading = false;
+        I.transferStationsError = true;
+        I.transferStationsPartial = false;
+        updateFilterMultiSelects();
+    }
+}
+
+async function applyMiddleFilter() {
+    if (!I.meta) return;
+    const selectedNames = (I.filters.middles || []).slice();
+    if (!selectedNames.length) {
+        I.middleSeq++;
+        I.middleFilterLoading = false;
+        I.results = I.baseResults || [];
+        renderTable();
+        renderStatus();
+        return;
+    }
+    const options = allTransferStations();
+    const selected = selectedNames.map(
+        (name) => options.find((item) => item.name === name) || { name, code: '' }
+    );
+    const codes = [
+        ...new Set(
+            selected
+                .map((item) => String(item.code || '').toUpperCase())
+                .filter((code) => /^[A-Z]{3}$/.test(code))
+        ),
+    ];
+    const specialNames = selected
+        .filter((item) => !/^[A-Z]{3}$/.test(String(item.code || '').toUpperCase()))
+        .map((item) => item.name);
+    const seq = ++I.middleSeq;
+    if (!codes.length) {
+        I.middleFilterLoading = false;
+        I.results = (I.baseResults || []).filter((plan) =>
+            specialNames.includes(String(plan.middle_station_name || '').trim())
+        );
+        renderTable();
+        renderStatus();
+        return;
+    }
+    I.middleFilterLoading = true;
+    renderTable();
+    renderStatus();
+    try {
+        const data = await api('/api/interline', {
+            method: 'POST',
+            body: buildInterlineBody(codes),
+        });
+        if (seq !== I.middleSeq) return;
+        let plans = data.plans || [];
+        if (specialNames.length) {
+            const extra = (I.baseResults || []).filter((plan) =>
+                specialNames.includes(String(plan.middle_station_name || '').trim())
+            );
+            const seen = new Set(plans.map((plan) => `${plan.start_date}|${plan.start_time}|${plan.start_train_code}|${plan.middle_station_name}|${plan.arrive_time}`));
+            for (const plan of extra) {
+                const key = `${plan.start_date}|${plan.start_time}|${plan.start_train_code}|${plan.middle_station_name}|${plan.arrive_time}`;
+                if (seen.has(key)) continue;
+                seen.add(key);
+                plans.push(plan);
+            }
+        }
+        I.results = plans;
+        I.middleFilterLoading = false;
+        renderTable();
+        renderStatus();
+    } catch (error) {
+        if (seq !== I.middleSeq) return;
+        I.middleFilterLoading = false;
+        I.results = (I.baseResults || []).filter((plan) =>
+            selectedNames.includes(String(plan.middle_station_name || '').trim())
+        );
+        toast(`加载所选中转站方案失败：${error.message}`, 'error');
+        renderTable();
+        renderStatus();
+    }
 }
 
 function filterOptionsFromResults() {
@@ -472,7 +656,7 @@ function renderMultiFilterOptions(multi, items, selected, optionAttr, emptyText,
 function updateFilterMultiSelects() {
     const bar = I.els.filterbar;
     if (!bar) return;
-    const { trains, middles } = filterOptionsFromResults();
+    const { trains } = filterOptionsFromResults();
     const trainMulti = bar.querySelector('[data-train-multi]');
     renderMultiFilterOptions(
         trainMulti,
@@ -489,20 +673,39 @@ function updateFilterMultiSelects() {
         '从当前中转结果中选择车次（可多选）'
     );
     const middleMulti = bar.querySelector('[data-middle-multi]');
+    const middleItems = allTransferStations().map((item) => item.name);
     renderMultiFilterOptions(
         middleMulti,
-        middles,
+        middleItems,
         I.filters.middles || [],
         'data-middle-option',
-        I.results ? '当前查询结果为空，没有可选中转站' : '查询后可从结果中选择中转站',
+        I.transferStationsLoading
+            ? '正在发现全部可行中转站…'
+            : I.results
+              ? '没有可选中转站'
+              : '查询后可从结果中选择中转站',
         '中转站'
     );
     updateMultiFilterTrigger(
         middleMulti,
         I.filters.middles || [],
         '中转站',
-        '从当前中转结果中选择中转站（可多选）'
+        '从全部可行中转站中选择（可多选）'
     );
+    const hint = middleMulti?.querySelector('[data-middle-hint]');
+    if (hint) {
+        if (I.transferStationsLoading) {
+            hint.innerHTML = `<span class="spinner"></span> 正在发现全部可行中转站…`;
+        } else if (I.transferStationsError) {
+            hint.innerHTML = `加载全部中转站失败 <button type="button" class="btn link" data-retry-stations>重试</button>`;
+        } else if (I.transferStationsPartial) {
+            hint.innerHTML = `已发现 ${I.transferStations.length} 个可行中转站（部分数据）<button type="button" class="btn link" data-retry-stations>重试</button>`;
+        } else if (I.transferStations.length) {
+            hint.innerHTML = `已发现 ${I.transferStations.length} 个可行中转站`;
+        } else {
+            hint.innerHTML = '';
+        }
+    }
 }
 
 function formatClockRangeSummary(from, to) {
@@ -608,6 +811,22 @@ async function runQuery({ recordHistory = true } = {}) {
         toast('查询日期不能早于今天', 'error');
         return;
     }
+    const seq = ++I.querySeq;
+    const routeSig = `${I.date}|${I.from.code}|${I.to.code}`;
+    if (I.queryRouteSig !== routeSig) {
+        I.queryRouteSig = routeSig;
+        I.filters.middles = [];
+        I.transferStations = [];
+        I.fallbackStations = [];
+        I.transferStationsQuerySig = '';
+        I.transferStationsSig = '';
+        I.transferStationsLoading = false;
+        I.transferStationsError = false;
+        I.transferStationsPartial = false;
+        I.baseResults = null;
+        I.middleFilterLoading = false;
+    }
+    I.middleSeq++;
     I.loading = true;
     I.error = null;
     I.calendarActive = true;
@@ -617,23 +836,17 @@ async function runQuery({ recordHistory = true } = {}) {
     try {
         const data = await api('/api/interline', {
             method: 'POST',
-            body: {
-                date: I.date,
-                from: I.from.code,
-                to: I.to.code,
-                middleStation: '',
-                showWZ: I.showWZ,
-                // 勾选“只看有票”时仅查询官方有票方案；默认同时补齐候补/无票联程
-                includeNoTicket: !I.filters.onlyAvailable,
-                limitedNum: I.limitedNum,
-            },
+            body: buildInterlineBody([]),
         });
-        I.results = data.plans || [];
+        if (seq !== I.querySeq) return;
+        I.baseResults = data.plans || [];
+        I.results = I.baseResults;
         I.meta = { from: data.from, to: data.to, middle: data.middle, date: data.date };
-        const { trains, middles } = filterOptionsFromResults();
+        I.fallbackStations = middleStationsFromPlans(I.baseResults);
+        const { trains } = filterOptionsFromResults();
         const trainSet = new Set(trains);
-        const middleSet = new Set(middles);
         I.filters.trains = (I.filters.trains || []).filter((value) => trainSet.has(value));
+        const middleSet = new Set(allTransferStations().map((item) => item.name));
         I.filters.middles = (I.filters.middles || []).filter((value) => middleSet.has(value));
         I.lastUpdated = Date.now();
         I.loading = false;
@@ -659,9 +872,13 @@ async function runQuery({ recordHistory = true } = {}) {
         renderTable();
         renderStatus();
         void loadCalendar({ force: false });
+        if (I.filters.middles.length) void applyMiddleFilter();
     } catch (error) {
+        if (seq !== I.querySeq) return;
         I.loading = false;
+        I.middleFilterLoading = false;
         I.results = null;
+        I.baseResults = null;
         I.meta = null;
         I.error = error.message;
         renderTable();
@@ -857,12 +1074,13 @@ export function render(container, context) {
         </div>
       </div>
       <div class="multi-select keyword-multi" data-middle-multi>
-        <button type="button" class="ms-trigger keyword-trigger" data-multi-trigger aria-haspopup="true" aria-expanded="false" title="从当前中转结果中选择中转站（可多选）">
+        <button type="button" class="ms-trigger keyword-trigger" data-multi-trigger aria-haspopup="true" aria-expanded="false" title="从全部可行中转站中选择（可多选）">
           <span class="ms-value">中转站</span>
           <span class="ms-arrow">▾</span>
         </button>
         <div class="ms-menu keyword-menu" data-multi-menu hidden>
           <div data-filter-options><div class="ms-empty">查询后可从结果中选择中转站</div></div>
+          <div class="ms-hint" data-middle-hint></div>
         </div>
       </div>
       <div class="sortbar">
@@ -879,6 +1097,11 @@ export function render(container, context) {
     I.els.filterbar = filterbar;
 
     filterbar.addEventListener('click', (e) => {
+        const retryStationsBtn = e.target.closest('[data-retry-stations]');
+        if (retryStationsBtn) {
+            void loadTransferStations(true);
+            return;
+        }
         const toggleBtn = e.target.closest('[data-toggle-filter]');
         if (toggleBtn) {
             const key = toggleBtn.dataset.toggleFilter;
@@ -1008,8 +1231,13 @@ export function render(container, context) {
             document.addEventListener('keydown', onKeyDown);
         }
         trigger.addEventListener('click', () => {
-            if (menu.hidden) open();
-            else close();
+            if (menu.hidden) {
+                open();
+                // 打开中转站筛选时才按需发现全部可行中转站，避免每次查询都请求大量数据
+                if (selector === '[data-middle-multi]') void loadTransferStations(false);
+            } else {
+                close();
+            }
         });
         multi.querySelector('[data-filter-options]').addEventListener('change', (event) => {
             if (!event.target.matches(`[${optionAttr}]`)) return;
@@ -1017,8 +1245,12 @@ export function render(container, context) {
                 multi.querySelectorAll(`[${optionAttr}]:checked`)
             ).map((x) => x.value);
             updateFilterMultiSelects();
-            renderTable();
-            renderStatus();
+            if (filterKey === 'middles') {
+                void applyMiddleFilter();
+            } else {
+                renderTable();
+                renderStatus();
+            }
         });
     };
     bindMultiFilter({
