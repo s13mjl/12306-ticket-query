@@ -221,11 +221,14 @@ table.grid tbody tr:last-child td{border-bottom:0}
 .tg.green{background:var(--green-bg);color:var(--green)}
 .tg.red{background:var(--red-bg);color:var(--red)}
 .tg.gray{background:var(--gray-bg);color:var(--muted)}
-.ops{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
-.ops a,.ops button{border:0;background:transparent;color:var(--brand);font-size:12px;cursor:pointer;padding:0;white-space:nowrap}
-.ops a:hover,.ops button:hover{text-decoration:underline}
-.ops .muted{color:var(--gray);cursor:default}
-.ops .muted:hover{text-decoration:none}
+/* 注意：.ops 用在 <td> 上，不能改成 display:flex（td 失去 table-cell 会导致整列错位），用子元素 inline-flex 模拟 */
+td.ops{white-space:nowrap}
+td.ops>*{display:inline-flex;align-items:center;vertical-align:middle}
+td.ops>*+*{margin-left:6px}
+td.ops a,td.ops button{border:0;background:transparent;color:var(--brand);font-size:12px;cursor:pointer;padding:0;white-space:nowrap;line-height:1.45}
+td.ops a:hover,td.ops button:hover{text-decoration:underline}
+td.ops .muted{color:var(--gray);cursor:default}
+td.ops .muted:hover{text-decoration:none}
 
 .detail-row td{padding:0;background:var(--surface-2);border-bottom:1px solid var(--border);white-space:normal}
 .stops{display:flex;align-items:center;gap:0;padding:12px 18px;font-size:12px;overflow-x:auto}
