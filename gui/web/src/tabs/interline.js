@@ -268,7 +268,7 @@ function renderTable() {
         return;
     }
     if (!I.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站、日期，并手动输入中转站查询中转方案</div>不知道选哪个中转站？可点击中转输入框旁的「搜索更多中转站」；为避免触发风控会放慢搜索速度（预计 30–60 秒）。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>中转站可选：留空按 12306 官方推荐查询；也可以手动输入中转站，或点击中转输入框旁的「搜索更多中转站」查找（为避免触发风控会放慢搜索速度，预计 30–60 秒）。</div>`;
         return;
     }
     const filtered = getFilteredPlans();
@@ -901,11 +901,6 @@ async function runQuery({ recordHistory = true } = {}) {
         toast('查询日期不能早于今天', 'error');
         return;
     }
-    if (!I.middle) {
-        toast('请先手动输入中转站；不知道选哪个可点「搜索更多中转站」', 'error');
-        I.middlePicker.focus();
-        return;
-    }
     I.loading = true;
     I.error = null;
     I.calendarActive = true;
@@ -982,7 +977,7 @@ export function render(container, context) {
     if (params) {
         if (params.from) I.from = params.from;
         if (params.to) I.to = params.to;
-        if (params.middle) I.middle = params.middle;
+        I.middle = params.middle || null;
         if (params.date) I.date = params.date;
     }
     if (!I.date || I.date < state.today) I.date = state.today;
@@ -1025,11 +1020,13 @@ export function render(container, context) {
     const middleField = createStationField({
         label: '中转',
         value: I.middle,
-        placeholder: '必填，如 广州南',
+        placeholder: '选填，如 广州南',
         onChange: (v) => {
             I.middle = v;
         },
     });
+    middleField.picker.input.title =
+        '选填：留空按 12306 官方推荐的中转站查询；填写后只查经过该站的方案';
     I.middlePicker = middleField.picker;
     middleGroup.appendChild(middleField.field);
     const moreStationsBtn = document.createElement('button');
@@ -1123,8 +1120,8 @@ export function render(container, context) {
                 I.middle = null;
             }
             I.date = I.dateInput.value || I.date;
-            toast(`已填入收藏路线：${route.from.name} → ${route.to.name}，请输入中转站后查询`, 'success', { timeout: 3000 });
-            I.middlePicker.focus();
+            toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
+            void runQuery({ recordHistory: true });
         });
     });
 
@@ -1397,12 +1394,7 @@ export function render(container, context) {
     renderStatus();
     if (I.calendarActive && I.from && I.to && !params) void loadCalendar({ force: false });
     if (params) {
-        if (params.middle) {
-            void runQuery({ recordHistory: true });
-        } else {
-            toast('已带入路线信息，请手动输入中转站后查询', 'warn', { timeout: 3000 });
-            I.middlePicker?.focus();
-        }
+        void runQuery({ recordHistory: true });
     }
 }
 
