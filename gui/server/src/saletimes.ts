@@ -9,7 +9,6 @@ import {
 import type { StationSummary } from './types.js';
 
 const SALE_TIME_URL = 'https://www.12306.cn/index/otn/index12306/queryAllCacheSaleTime';
-const RELATED_STATIONS_URL = 'https://www.12306.cn/index/otn/index12306/queryScSname';
 const SALE_TIME_REFERER = 'https://www.12306.cn/index/view/infos/sale_time.html';
 const UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
@@ -37,7 +36,6 @@ type SaleTimeSnapshot = {
 
 let snapshot: SaleTimeSnapshot | null = null;
 let inflight: Promise<SaleTimeSnapshot> | null = null;
-const relatedStationsCache = new Map<string, { codes: string[]; expiresAt: number }>();
 
 function saleTimeHeaders(): Record<string, string> {
     return {
@@ -46,37 +44,6 @@ function saleTimeHeaders(): Record<string, string> {
         'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
         Accept: 'application/json, text/javascript, */*; q=0.01',
     };
-}
-
-// 12306 官网“起售时间”页会按所选车站返回同城主要车站列表（如北京南 -> 北京市 13 个主要车站）
-async function fetchRelatedStationCodes(stationCode: string): Promise<string[]> {
-    const code = String(stationCode || '').toUpperCase();
-    const cached = relatedStationsCache.get(code);
-    if (cached && Date.now() < cached.expiresAt) return cached.codes;
-    try {
-        const body = new URLSearchParams({ station_telecode: code }).toString();
-        const response = await fetch(RELATED_STATIONS_URL, {
-            method: 'POST',
-            headers: saleTimeHeaders(),
-            body,
-            signal: AbortSignal.timeout(10000),
-        });
-        if (!response.ok) return [];
-        const json = await response.json();
-        const list = Array.isArray(json?.data) ? json.data : [];
-        const codes = list
-            .map((item: any) => String(item ?? '').split(',')[0].trim().toUpperCase())
-            .filter(Boolean);
-        if (codes.length) {
-            relatedStationsCache.set(code, {
-                codes,
-                expiresAt: Date.now() + CACHE_TTL_MS,
-            });
-        }
-        return codes;
-    } catch {
-        return [];
-    }
 }
 
 function cleanStationName(value: unknown): string {
@@ -180,15 +147,14 @@ export async function querySaleTimes(stationInput: string): Promise<SaleTimeQuer
     const data = await getSaleTimeSnapshot();
     const targetCode = String(station.station_code || '').toUpperCase();
     const city = String(station.city || '').trim();
-    const relatedCodes = await fetchRelatedStationCodes(targetCode);
-    const fallbackStations =
-        relatedCodes.length || !city ? [] : getStationsByCity(city);
+    // 12306 官网按所选车站返回的同城列表并不完整（如肇庆东只返回肇庆、肇庆东两站，
+    // 而四会会返回整个肇庆地区的 9 个车站）；这里统一按本地完整车站库的地级市归组。
+    const cityStations = city ? getStationsByCity(city) : [];
     const codes: string[] = [];
     const addCode = (code: string) => {
         if (code && !codes.includes(code)) codes.push(code);
     };
-    for (const code of relatedCodes) addCode(code);
-    for (const item of fallbackStations) addCode(String(item.station_code || '').toUpperCase());
+    for (const item of cityStations) addCode(String(item.station_code || '').toUpperCase());
     addCode(targetCode);
 
     const stations: SaleTimeStation[] = [];
