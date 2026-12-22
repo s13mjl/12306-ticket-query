@@ -136,8 +136,6 @@ button,input,select,textarea{font-family:inherit;font-size:inherit}
 .keyword-trigger{min-width:118px}
 .keyword-menu{min-width:228px;max-width:270px;max-height:320px;overflow-y:auto}
 .ms-group-title{font-size:11px;color:var(--muted);font-weight:600;padding:5px 6px 3px}
-.ms-hint{padding:5px 8px 3px;margin-top:4px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted);display:flex;align-items:center;gap:6px}
-.ms-hint:empty{display:none}
 .kw-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 4px}
 .kw-grid .ms-option{padding:4px 6px;font-size:12px;gap:5px;min-width:0}
 .kw-grid .ms-option span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
