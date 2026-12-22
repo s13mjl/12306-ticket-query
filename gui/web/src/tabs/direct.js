@@ -389,7 +389,7 @@ function detailHtml(ticket, span) {
             .join('');
         inner = `<div class="detail-panel">
             <div class="stop-header">
-                <span class="code">${esc(data.trainCode || ticket.start_train_code)}</span>
+                <span class="code link" data-action="timetable" data-code="${esc(data.trainCode || ticket.start_train_code)}" title="在时刻表查看 ${esc(data.trainCode || ticket.start_train_code)}">${esc(data.trainCode || ticket.start_train_code)}</span>
                 <div class="meta-pills">${metaPills}</div>
                 <span style="color:var(--muted)">${esc(data.fromStation || '')} → ${esc(data.toStation || '')}</span>
             </div>
@@ -471,7 +471,7 @@ function renderTable() {
                 .join('');
             const hit = S.hits.has(ticket.start_train_code) ? 'hit-row' : '';
             const row = `<tr class="data-row ${expanded ? 'selected' : ''} ${hit}" data-code="${esc(ticket.start_train_code)}">
-                <td><span class="code link" data-action="toggle" data-code="${esc(ticket.start_train_code)}">${esc(ticket.start_train_code)}</span>${saleHintHtml(ticket)}</td>
+                <td><span class="code link" data-action="timetable" data-code="${esc(ticket.start_train_code)}" title="在时刻表查看 ${esc(ticket.start_train_code)}">${esc(ticket.start_train_code)}</span>${saleHintHtml(ticket)}</td>
                 <td class="station">${esc(ticket.from_station || S.meta.from.name)}</td>
                 <td class="time">${esc(ticket.start_time)}</td>
                 <td class="station">${esc(ticket.to_station || S.meta.to.name)}</td>
@@ -1051,6 +1051,12 @@ function defaultMonitorSeats(ticket) {
 
 async function handleTableAction(action, code) {
     const ticket = (S.results || []).find((t) => t.start_train_code === code);
+    if (action === 'timetable' && code) {
+        ctx?.navigate('timetable', {
+            requery: { mode: 'train', trainCode: code, date: S.date },
+        });
+        return;
+    }
     if (action === 'toggle' && ticket) {
         void toggleExpand(ticket);
         return;

@@ -23,6 +23,7 @@ import {
 } from '../ui.js';
 
 let rootEl = null;
+let ctx = null;
 let discoverDrawerEl = null;
 let discoverKeyHandler = null;
 
@@ -112,6 +113,13 @@ function transferLabel(plan) {
     if (plan.same_train) return { text: '同车换乘', cls: 'green' };
     if (plan.same_station) return { text: '同站换乘', cls: '' };
     return { text: '换站换乘', cls: 'gold' };
+}
+
+// 车次号可点击，跳转到时刻表的车次时刻表
+function ttCodeLink(code, date) {
+    const value = String(code || '').trim();
+    if (!value) return '';
+    return `<span class="code link" style="font-size:13px" data-timetable-code="${esc(value)}" data-timetable-date="${esc(date || '')}" title="在时刻表查看 ${esc(value)}">${esc(value)}</span>`;
 }
 
 function keywordFilterDisplay(values) {
@@ -247,7 +255,7 @@ function legCompactHtml(leg) {
         })
         .join('');
     return `<td><div class="leg-compact">
-        <div class="leg-head"><span class="leg-code">${esc(leg.start_train_code)}</span><span class="leg-time">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</span>${saleHintHtml(leg, true)}</div>
+        <div class="leg-head"><span class="leg-code">${ttCodeLink(leg.start_train_code, leg.start_date || I.date)}</span><span class="leg-time">${esc(leg.start_time)} → ${esc(leg.arrive_time)}</span>${saleHintHtml(leg, true)}</div>
         <div class="leg-seats">${seats || '<span class="station">—</span>'}</div>
     </div></td>`;
 }
@@ -259,7 +267,7 @@ function planDetailHtml(plan) {
       ${legs
           .map((leg, idx) => {
               const prices = leg.prices || [];
-              return `<div class="leg-title">第 ${idx + 1} 程：${esc(leg.start_train_code)} ${esc(leg.from_station)} ${esc(leg.start_time)} → ${esc(leg.to_station)} ${esc(leg.arrive_time)}（历时 ${esc(leg.lishi)}）${saleHintHtml(leg, true)}</div>
+              return `<div class="leg-title">第 ${idx + 1} 程：${ttCodeLink(leg.start_train_code, leg.start_date || plan.start_date || I.date)} ${esc(leg.from_station)} ${esc(leg.start_time)} → ${esc(leg.to_station)} ${esc(leg.arrive_time)}（历时 ${esc(leg.lishi)}）${saleHintHtml(leg, true)}</div>
               <table class="leg-table"><thead><tr><th>席别</th><th>票价</th><th>余票</th></tr></thead><tbody>
                 ${prices
                     .map((p) => {
@@ -315,7 +323,7 @@ function renderTable() {
                 <td><div class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</div><div class="station">${dateLine}</div></td>
                 <td><div class="route-line">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div></td>
                 <td><div class="transfer-cell"><span class="tg ${tr.cls}">${esc(tr.text)}</span><span class="station">等待 ${esc(plan.wait_time || '--')}</span></div></td>
-                <td><span class="code" style="font-size:13px">${esc(legs.map((l) => l.start_train_code).join(' → '))}</span></td>
+                <td>${legs.map((l) => ttCodeLink(l.start_train_code, l.start_date || plan.start_date || I.date)).join(' → ')}</td>
                 ${legCells}
                 <td class="ops">
                   <button data-action="toggle" data-key="${esc(key)}">${expanded ? '收起' : '展开'}</button>
@@ -993,6 +1001,7 @@ async function runQuery({ recordHistory = true } = {}) {
 export function render(container, context) {
     stopDiscoverPolling();
     removeDiscoverDrawer();
+    ctx = context;
     rootEl = container;
     const params = context.params?.requery;
     if (params) {
@@ -1385,6 +1394,17 @@ export function render(container, context) {
     I.els.table = tableWrap;
     tableWrap.addEventListener('click', (e) => {
         if (e.target.closest('a')) return;
+        const ttEl = e.target.closest('[data-timetable-code]');
+        if (ttEl) {
+            ctx?.navigate('timetable', {
+                requery: {
+                    mode: 'train',
+                    trainCode: ttEl.dataset.timetableCode,
+                    date: ttEl.dataset.timetableDate || I.date,
+                },
+            });
+            return;
+        }
         const btn = e.target.closest('[data-action="toggle"]');
         const tr = e.target.closest('tr.data-row');
         const key = btn?.dataset.key || tr?.dataset.key;

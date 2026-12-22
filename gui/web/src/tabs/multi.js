@@ -17,6 +17,7 @@ import {
 } from '../ui.js';
 
 let rootEl = null;
+let ctx = null;
 let querySeq = 0;
 let requeryTimer = null;
 
@@ -241,7 +242,7 @@ function routeDetailHtml(route) {
           <div class="mt-leg-index">${idx + 1}</div>
           <div class="mt-leg-body">
             <div class="mt-leg-head">
-              <span class="code">${esc(leg.train_code)}</span>
+              <span class="code link" data-timetable-code="${esc(leg.train_code)}" data-timetable-date="${esc(leg.start_date || '')}" title="在时刻表查看 ${esc(leg.train_code)}">${esc(leg.train_code)}</span>
               <span class="station">${esc(leg.origin_station || '—')} → ${esc(leg.destination_station || '—')}</span>
               <span class="dur">${esc(leg.lishi || '--')}</span>
               ${typeof leg.min_price === 'number' ? `<span class="mt-leg-price" title="本程最低价">${esc(money(leg.min_price))}</span>` : ''}
@@ -572,7 +573,8 @@ function renderStatus() {
     status.innerHTML = `<span>${esc(parts.join(' · ') || '选择出发站、到达站和日期后查询')}</span>`;
 }
 
-export function render(container) {
+export function render(container, context) {
+    ctx = context;
     rootEl = container;
     rootEl.innerHTML = '';
     if (!M.date || M.date < state.today) M.date = state.today;
@@ -903,6 +905,17 @@ export function render(container) {
     });
 
     M.els.resultHost.addEventListener('click', (e) => {
+        const ttEl = e.target.closest('[data-timetable-code]');
+        if (ttEl) {
+            ctx?.navigate('timetable', {
+                requery: {
+                    mode: 'train',
+                    trainCode: ttEl.dataset.timetableCode,
+                    date: ttEl.dataset.timetableDate || M.date,
+                },
+            });
+            return;
+        }
         const toggle = e.target.closest('[data-mt-toggle]');
         if (!toggle) return;
         const key = toggle.dataset.mtToggle || '';
