@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>风格预览 B · 紧凑表格风</title>
+<style>
+:root{
+  --bg:#eef1f6; --surface:#ffffff; --surface-2:#f7f9fc; --head:#1f3a68; --head-text:#ffffff;
+  --text:#172033; --muted:#6b778c; --border:#dfe5ee; --brand:#1f6feb; --brand-soft:#e8f0ff;
+  --green:#0a8f4d; --green-bg:#e3f6ea; --amber:#b86e00; --amber-bg:#fff1d6; --red:#d93a3a; --red-bg:#fde8e8; --gray:#8a94a6; --gray-bg:#eef1f6;
+}
+[data-theme="dark"]{
+  --bg:#0d1117; --surface:#161b22; --surface-2:#1b222c; --head:#1d2b45; --head-text:#e6edf3;
+  --text:#e6edf3; --muted:#8b98ab; --border:#2a323d; --brand:#58a6ff; --brand-soft:#1a2b45;
+  --green:#4ade80; --green-bg:#143326; --amber:#fbbf24; --amber-bg:#3a2d12; --red:#f87171; --red-bg:#3a1b1b; --gray:#7d8899; --gray-bg:#222a35;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:13px;transition:background .2s,color .2s}
+a{color:var(--brand);text-decoration:none}
+.topbar{background:var(--head);color:var(--head-text);padding:0 20px;height:46px;display:flex;align-items:center;gap:18px}
+.brand{font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px;white-space:nowrap}
+.brand .dot{width:20px;height:20px;border-radius:5px;background:#4d8dff;display:grid;place-items:center;font-size:11px;font-weight:800}
+.tabs{display:flex;gap:2px;height:100%}
+.tabs button{border:0;background:transparent;color:rgba(255,255,255,.68);padding:0 12px;font-size:13px;cursor:pointer;font-family:inherit;border-bottom:2px solid transparent}
+[data-theme="dark"] .tabs button{color:#9fb0c8}
+.tabs button.active{color:#fff;border-bottom-color:#6ea8ff;font-weight:600}
+.top-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.top-right button{border:1px solid rgba(255,255,255,.25);background:transparent;color:var(--head-text);border-radius:5px;padding:4px 9px;font-size:12px;cursor:pointer;font-family:inherit}
+
+.page{padding:12px 20px 0}
+.querybar{display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:8px 10px;margin-bottom:8px}
+.qfield{display:flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:6px;padding:0 8px;height:34px;background:var(--surface-2);flex:1;min-width:110px}
+.qfield label{color:var(--muted);font-size:12px;white-space:nowrap}
+.qfield input{border:0;background:transparent;outline:0;color:var(--text);font-size:13px;font-weight:600;width:100%;font-family:inherit}
+.swap{border:1px solid var(--border);background:var(--surface);color:var(--brand);border-radius:6px;width:30px;height:30px;cursor:pointer}
+.primary{border:0;background:var(--brand);color:#fff;border-radius:6px;height:34px;padding:0 18px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;white-space:nowrap}
+.filterbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px;font-size:12px}
+.fgroup{display:flex;align-items:center;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:6px;padding:3px 6px}
+.fgroup span.lbl{color:var(--muted);margin-right:2px}
+.tog{border:1px solid transparent;background:transparent;color:var(--muted);border-radius:4px;padding:2px 7px;font-size:12px;cursor:pointer;font-family:inherit}
+.tog.on{background:var(--brand-soft);color:var(--brand);border-color:var(--brand);font-weight:600}
+.toglabel{display:inline-flex;align-items:center;gap:4px;cursor:pointer;color:var(--text);padding:2px 4px}
+.toglabel input{accent-color:var(--brand)}
+.sortbar{margin-left:auto;display:flex;align-items:center;gap:8px;color:var(--muted)}
+.sortbar select{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:5px;padding:4px 6px;font-family:inherit;font-size:12px}
+.density{display:flex;border:1px solid var(--border);border-radius:5px;overflow:hidden}
+.density button{border:0;background:var(--surface);color:var(--muted);padding:3px 8px;font-size:12px;cursor:pointer;font-family:inherit}
+.density button.on{background:var(--brand-soft);color:var(--brand);font-weight:600}
+
+.tablebox{background:var(--surface);border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:calc(100vh - 200px)}
+table{border-collapse:collapse;width:100%;min-width:1120px}
+thead th{position:sticky;top:0;z-index:2;background:var(--surface-2);color:var(--muted);font-weight:600;font-size:12px;text-align:left;padding:8px 8px;border-bottom:1px solid var(--border);white-space:nowrap;cursor:pointer;user-select:none}
+thead th.sorted{color:var(--brand)}
+tbody td{padding:7px 8px;border-bottom:1px solid var(--border);white-space:nowrap;vertical-align:middle}
+tbody tr.data:hover{background:var(--surface-2)}
+tbody tr.data.selected{background:var(--brand-soft)}
+.code{font-weight:700;font-size:14px;color:var(--text)}
+.code a{color:var(--brand)}
+.time{font-weight:700;font-size:14px;font-variant-numeric:tabular-nums}
+.station{color:var(--muted);font-size:12px}
+.dur{font-variant-numeric:tabular-nums;font-weight:600}
+.dur small{display:block;font-weight:400;color:var(--muted);font-size:11px}
+.seat{display:flex;align-items:center;gap:5px;justify-content:space-between;min-width:78px}
+.seat .price{font-variant-numeric:tabular-nums;color:var(--text)}
+.st{font-size:11px;padding:1px 5px;border-radius:4px;font-weight:600;line-height:1.4;display:inline-block;min-width:26px;text-align:center}
+.st.ok{background:var(--green-bg);color:var(--green)}
+.st.few{background:var(--amber-bg);color:var(--amber)}
+.st.no{background:var(--gray-bg);color:var(--gray)}
+.st.hou{background:var(--red-bg);color:var(--red)}
+.st.dash{color:var(--gray);background:transparent;padding:0}
+.tags{display:flex;gap:3px;flex-wrap:nowrap}
+.tg{font-size:11px;padding:1px 5px;border-radius:4px;background:var(--brand-soft);color:var(--brand)}
+.tg.gold{background:var(--amber-bg);color:var(--amber)}
+.tg.green{background:var(--green-bg);color:var(--green)}
+.ops a{font-size:12px;margin-right:8px;cursor:pointer}
+.ops a:hover{text-decoration:underline}
+.detail-row td{padding:0;background:var(--surface-2);border-bottom:1px solid var(--border)}
+.stops{display:flex;align-items:center;gap:0;padding:12px 18px;font-size:12px;overflow-x:auto}
+.stop{text-align:center;min-width:84px;position:relative;padding:0 6px}
+.stop .n{font-weight:600}
+.stop .t{color:var(--muted);font-variant-numeric:tabular-nums}
+.stop .stay{color:var(--muted);font-size:11px}
+.stop:not(:last-child)::after{content:"";position:absolute;top:22px;right:-8px;width:16px;height:2px;background:var(--border)}
+.detail-side{margin-left:auto;padding:0 18px;white-space:nowrap}
+.detail-side button{border:1px solid var(--border);background:var(--surface);color:var(--brand);border-radius:5px;padding:5px 10px;font-size:12px;cursor:pointer;font-family:inherit;margin-left:6px}
+
+.statusbar{display:flex;align-items:center;gap:14px;padding:8px 4px;color:var(--muted);font-size:12px}
+.statusbar .dot{width:7px;height:7px;border-radius:50%;background:var(--green);display:inline-block;margin-right:5px}
+.statusbar .right{margin-left:auto;display:flex;gap:12px;align-items:center}
+.count{color:var(--text);font-weight:600}
+@media (max-width:760px){.querybar{flex-wrap:wrap}.filterbar .sortbar{margin-left:0}}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div class="brand"><span class="dot">铁</span>12306 查票</div>
+  <div class="tabs">
+    <button class="active">直达余票</button>
+    <button>中转</button>
+    <button>车次经停</button>
+    <button>多日比价</button>
+    <button>自动监控</button>
+    <button>收藏历史</button>
+  </div>
+  <div class="top-right">
+    <button onclick="toggleTheme()">深 / 浅</button>
+    <button>设置</button>
+  </div>
+</div>
+
+<div class="page">
+  <div class="querybar">
+    <div class="qfield"><label>出发</label><input value="北京南"></div>
+    <button class="swap" title="交换">⇄</button>
+    <div class="qfield"><label>到达</label><input value="上海虹桥"></div>
+    <div class="qfield" style="flex:0 0 150px"><label>日期</label><input value="2026-12-22"></div>
+    <button class="primary">查询</button>
+  </div>
+
+  <div class="filterbar">
+    <div class="fgroup">
+      <span class="lbl">车次</span>
+      <button class="tog on">全部</button><button class="tog">G</button><button class="tog">D</button><button class="tog">Z</button><button class="tog">T</button><button class="tog">K</button><button class="tog">复兴号</button><button class="tog">智能动车</button>
+    </div>
+    <div class="fgroup">
+      <span class="lbl">出发时段</span>
+      <button class="tog on">全天</button><button class="tog">00-06</button><button class="tog">06-12</button><button class="tog">12-18</button><button class="tog">18-24</button>
+    </div>
+    <label class="toglabel"><input type="checkbox" checked>只看有票</label>
+    <div class="sortbar">
+      <span>排序</span>
+      <select><option>出发时间 早→晚</option><option>到达时间 早→晚</option><option>历时 短→长</option></select>
+      <div class="density"><button class="on">紧凑</button><button>舒适</button></div>
+    </div>
+  </div>
+
+  <div class="tablebox">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34px"></th>
+          <th>车次</th>
+          <th>出发站</th>
+          <th class="sorted">发时 ▾</th>
+          <th>到达站</th>
+          <th>到时</th>
+          <th>历时</th>
+          <th>商务座</th>
+          <th>一等座</th>
+          <th>二等座</th>
+          <th>动卧</th>
+          <th>无座</th>
+          <th>特色</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="data selected" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G1</a></td>
+          <td class="station">北京南</td>
+          <td class="time">06:00</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">10:28</td>
+          <td class="dur">04:28<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st few">5</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span><span class="tg">智能动车</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="detail-row">
+          <td colspan="14">
+            <div class="stops">
+              <div class="stop"><div class="n">北京南</div><div class="t">06:00 发</div><div class="stay">始发</div></div>
+              <div class="stop"><div class="n">济南西</div><div class="t">07:22 / 07:24</div><div class="stay">停 2 分</div></div>
+              <div class="stop"><div class="n">南京南</div><div class="t">09:15 / 09:17</div><div class="stay">停 2 分</div></div>
+              <div class="stop"><div class="n">上海虹桥</div><div class="t">10:28 到</div><div class="stay">终到</div></div>
+              <div class="detail-side">
+                <span style="color:var(--muted)">全程 1318 km · 历时 04:28</span>
+                <button>复制车次</button>
+                <button>加入收藏</button>
+              </div>
+            </div>
+          </td>
+        </tr>
+
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G3</a></td>
+          <td class="station">北京南</td>
+          <td class="time">06:20</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">11:33</td>
+          <td class="dur">05:13<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st no">无</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st few">12</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span><span class="tg">智能动车</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G101</a></td>
+          <td class="station">北京南</td>
+          <td class="time">06:43</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">12:11</td>
+          <td class="dur">05:28<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st few">3</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg">和谐号</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G5</a></td>
+          <td class="station">北京南</td>
+          <td class="time">07:00</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">11:29</td>
+          <td class="dur">04:29<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st few">2</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span><span class="tg green">静音车厢</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G103</a></td>
+          <td class="station">北京南</td>
+          <td class="time">07:17</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">12:42</td>
+          <td class="dur">05:25<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st no">无</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st few">7</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg">和谐号</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G7</a></td>
+          <td class="station">北京南</td>
+          <td class="time">07:28</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">11:57</td>
+          <td class="dur">04:29<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st few">4</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G11</a></td>
+          <td class="station">北京南</td>
+          <td class="time">08:00</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">12:33</td>
+          <td class="dur">04:33<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span><span class="tg">智能动车</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G13</a></td>
+          <td class="station">北京南</td>
+          <td class="time">08:15</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">12:58</td>
+          <td class="dur">04:43<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st hou">候补</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st few">6</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G15</a></td>
+          <td class="station">北京南</td>
+          <td class="time">09:00</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">13:34</td>
+          <td class="dur">04:34<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st few">8</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span><span class="tg">智能动车</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>G21</a></td>
+          <td class="station">北京南</td>
+          <td class="time">10:00</td>
+          <td class="station">上海</td>
+          <td class="time">14:48</td>
+          <td class="dur">04:48<small>当日达</small></td>
+          <td><div class="seat"><span class="price">¥1748</span><span class="st no">无</span></div></td>
+          <td><div class="seat"><span class="price">¥933</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥553</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">复兴号</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+        <tr class="data" onclick="toggleDetail(this)">
+          <td><input type="checkbox" onclick="event.stopPropagation()"></td>
+          <td class="code"><a>D701</a></td>
+          <td class="station">北京南</td>
+          <td class="time">21:20</td>
+          <td class="station">上海虹桥</td>
+          <td class="time">07:35<small style="color:var(--muted);font-weight:400"> +1</small></td>
+          <td class="dur">10:15<small>次日达</small></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="st dash">—</span></div></td>
+          <td><div class="seat"><span class="price">¥408</span><span class="st ok">有</span></div></td>
+          <td><div class="seat"><span class="price">¥830</span><span class="st few">6</span></div></td>
+          <td><div class="seat"><span class="st no">无</span></div></td>
+          <td><div class="tags"><span class="tg gold">动卧</span><span class="tg green">支持选铺</span></div></td>
+          <td class="ops"><a>经停</a><a>12306</a></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <div class="statusbar">
+    <span><i class="dot"></i>数据更新于 12:03:15 · 30 秒后自动刷新</span>
+    <span>共 <span class="count">42</span> 趟，已筛出 <span class="count">10</span> 趟</span>
+    <div class="right">
+      <span>导出：<a href="#">CSV</a> / <a href="#">JSON</a></span>
+      <span>风格预览 B · 紧凑表格风（示例数据）</span>
+    </div>
+  </div>
+</div>
+
+<script>
+function toggleTheme(){
+  const r=document.documentElement;
+  r.setAttribute('data-theme',r.getAttribute('data-theme')==='dark'?'light':'dark');
+}
+function toggleDetail(row){
+  const det=row.nextElementSibling;
+  if(det&&det.classList.contains('detail-row')){
+    const show=det.style.display==='none'||!det.style.display;
+    det.style.display=show?'table-row':'none';
+  }
+  document.querySelectorAll('tr.data').forEach(r=>r.classList.remove('selected'));
+  row.classList.add('selected');
+}
+document.querySelectorAll('.tabs button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('active'));b.classList.add('active');
+}));
+document.querySelectorAll('.tog').forEach(b=>b.addEventListener('click',()=>b.classList.toggle('on')));
+document.querySelectorAll('.density button').forEach(b=>b.addEventListener('click',()=>{
+  document.querySelectorAll('.density button').forEach(x=>x.classList.remove('on'));b.classList.add('on');
+}));
+</script>
+</body>
+</html>
