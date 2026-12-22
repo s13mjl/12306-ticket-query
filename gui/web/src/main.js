@@ -18,6 +18,7 @@ import * as monitorTab from './tabs/monitor.js';
 import * as favoritesTab from './tabs/favorites.js';
 import * as timetableTab from './tabs/timetable.js';
 import * as multiTab from './tabs/multi.js';
+import * as saletimeTab from './tabs/saletime.js';
 
 const TABS = {
     direct: directTab,
@@ -28,6 +29,7 @@ const TABS = {
     favorites: favoritesTab,
     timetable: timetableTab,
     multi: multiTab,
+    saletime: saletimeTab,
 };
 
 const view = document.getElementById('view');

@@ -379,6 +379,19 @@ table.timetable-table.tt-station-table{min-width:1180px}
 .sw-close{border:0;background:transparent;color:var(--muted);font-size:17px;cursor:pointer;line-height:1;padding:0 2px}
 @keyframes swIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
 
+/* 起售时间 */
+.sale-hero{display:flex;align-items:center;justify-content:space-between;gap:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px 16px;margin-bottom:10px;flex-wrap:wrap}
+.sale-hero-main{display:flex;flex-direction:column;gap:4px;min-width:0}
+.sale-hero-title{font-size:17px;font-weight:700;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.sale-hero-time{display:flex;align-items:baseline;gap:6px;color:var(--brand);white-space:nowrap}
+.sale-hero-time strong{font-size:34px;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:.5px}
+.sale-hero-time span{font-size:13px;font-weight:600;color:var(--muted)}
+.sale-hero-time.none strong{font-size:20px;color:var(--muted)}
+table.sale-table{min-width:420px}
+.sale-time-text{font-size:15px;font-weight:700;color:var(--brand);font-variant-numeric:tabular-nums;letter-spacing:.3px}
+.sale-time-text.none{color:var(--muted);font-weight:500;font-size:13px}
+.sale-table tbody tr.selected .sale-time-text{color:var(--brand)}
+
 /* 收藏历史 */
 .subtabs{display:flex;gap:4px;margin-bottom:10px;flex-wrap:wrap}
 .subtabs button{border:1px solid var(--border);background:var(--surface);color:var(--muted);border-radius:5px;padding:4px 12px;cursor:pointer;font-size:12.5px}

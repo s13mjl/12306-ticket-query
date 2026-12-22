@@ -14,6 +14,7 @@ import {
     queryTickets,
     queryTimetable,
 } from './api12306.js';
+import { querySaleTimes } from './saletimes.js';
 import {
     checkTaskNow,
     clearMonitorHits,
@@ -253,6 +254,12 @@ async function handleApi(
         const meta = await refreshStationsFromNetwork();
         broadCast('stations-updated', meta);
         sendOk(res, meta);
+        return true;
+    }
+    if (path === '/api/sale-times' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const result = await querySaleTimes(body.station);
+        sendOk(res, result);
         return true;
     }
     if (path === '/api/tickets' && method === 'POST') {

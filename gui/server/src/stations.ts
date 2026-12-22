@@ -100,6 +100,10 @@ export function getStationByCode(code: string): StationData | undefined {
     return stations[code?.toUpperCase?.()];
 }
 
+export function getStationsByCity(city: string): StationData[] {
+    return cityStations.get(String(city || '').trim()) || [];
+}
+
 export function toSummary(station: StationData): StationSummary {
     return {
         code: station.station_code,
