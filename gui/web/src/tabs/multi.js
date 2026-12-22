@@ -337,13 +337,13 @@ function renderResult() {
         return;
     }
     if (!M.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择日期和出发/到达站，查找多次中转路线</div>无需赶时间，可经过多个不同中转站、最多 5 次中转；中转站不会重复，仅安排同站换乘。默认单次换乘 ${DEFAULT_MIN_TRANSFER}–${DEFAULT_MAX_TRANSFER} 分钟，同车换乘不受限制；可按换乘时间上下限、出发/到达时段、总历时、总中转次数筛选。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择日期和出发/到达站，查找多次中转路线</div>无需赶时间，可经过多个不同中转站、最多 5 次中转；中转站不会重复，仅安排同站换乘。默认单次换乘 ${DEFAULT_MIN_TRANSFER}–${DEFAULT_MAX_TRANSFER} 分钟，同车换乘不受限制；可按换乘时间上下限、出发/到达时段、总历时、总中转次数筛选（修改换乘时间或出发/到达时段会自动重新搜索）。</div>`;
         updateResultCount();
         return;
     }
     const routes = M.results.routes || [];
     if (!routes.length) {
-        box.innerHTML = `<div class="empty"><div class="big">没有找到多次中转路线</div>可以尝试放宽换乘时间上下限、更换日期，或调整出发/到达站。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">没有找到多次中转路线</div>可以尝试放宽换乘时间上下限、出发/到达时段筛选、更换日期，或调整出发/到达站。</div>`;
         updateResultCount();
         return;
     }
@@ -529,6 +529,10 @@ async function runQuery() {
                 to: to.code,
                 minTransferMinutes: M.minTransfer,
                 maxTransferMinutes: M.maxTransfer,
+                startFrom: M.startFrom || '',
+                startTo: M.startTo || '',
+                arriveFrom: M.arriveFrom || '',
+                arriveTo: M.arriveTo || '',
             },
         });
         if (seq !== querySeq) return;
@@ -825,6 +829,8 @@ export function render(container, context) {
             M[key] = normalized;
             syncTimeFilterUi();
             renderResult();
+            // 出发/到达时段会下发给后端参与搜索，修改后重新查询
+            scheduleRequery();
         });
     }
     filterbar.querySelector('[data-mt-clear-time]')?.addEventListener('click', () => {
@@ -838,6 +844,7 @@ export function render(container, context) {
         }
         syncTimeFilterUi();
         renderResult();
+        scheduleRequery();
     });
     syncTimeFilterUi();
 

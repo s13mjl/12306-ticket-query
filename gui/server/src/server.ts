@@ -342,6 +342,10 @@ async function handleApi(
             to: body.to,
             minTransferMinutes: body.minTransferMinutes,
             maxTransferMinutes: body.maxTransferMinutes,
+            startFrom: body.startFrom,
+            startTo: body.startTo,
+            arriveFrom: body.arriveFrom,
+            arriveTo: body.arriveTo,
         });
         sendOk(res, result);
         return true;

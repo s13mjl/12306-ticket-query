@@ -2125,6 +2125,29 @@ function multiEdgeFeasible(
     return wait >= minTransferMinutes && wait <= maxTransferMinutes;
 }
 
+function clockToMinutes(clock: string): number | null {
+    const [hour, minute] = String(clock || '')
+        .split(':')
+        .map((x) => parseInt(x, 10));
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return null;
+    return hour * 60 + minute;
+}
+
+// 与前端 matchesClockRange 一致：起止均含边界，起始晚于结束按跨午夜处理
+function clockWithinRange(clockText: string, fromClock: string, toClock: string): boolean {
+    const from = clockToMinutes(fromClock);
+    const to = clockToMinutes(toClock);
+    if (from === null && to === null) return true;
+    const value = clockToMinutes(normalizeClockTime(clockText));
+    if (value === null) return false;
+    if (from !== null && to !== null) {
+        if (from <= to) return value >= from && value <= to;
+        return value >= from || value <= to;
+    }
+    if (from !== null) return value >= from;
+    return value <= to;
+}
+
 function multiBuildEdge(
     raw: RawCityTrain,
     offset: number,
@@ -2238,6 +2261,10 @@ export type MultiTransferQueryInput = {
     to: string;
     minTransferMinutes?: number;
     maxTransferMinutes?: number;
+    startFrom?: string;
+    startTo?: string;
+    arriveFrom?: string;
+    arriveTo?: string;
 };
 
 const DEFAULT_MAX_TRANSFER_MINUTES = 240;
@@ -2276,6 +2303,11 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
         ? Math.min(MAX_TRANSFER_UPPER_LIMIT, Math.max(0, Math.round(rawMaxTransfer)))
         : DEFAULT_MAX_TRANSFER_MINUTES;
     const maxTransferMinutes = Math.max(parsedMaxTransfer, minTransferMinutes);
+    // 出发/到达时间范围参与搜索，而不是只过滤已生成的最早一批路线
+    const startFrom = normalizeClockTime(q.startFrom || '');
+    const startTo = normalizeClockTime(q.startTo || '');
+    const arriveFrom = normalizeClockTime(q.arriveFrom || '');
+    const arriveTo = normalizeClockTime(q.arriveTo || '');
     const originName = cleanStationName(fromStation.station_name);
     const destName = cleanStationName(toStation.station_name);
     const originCity = (fromStation.city || '').trim();
@@ -2403,6 +2435,9 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
                         .filter((edge) =>
                             multiEdgeFeasible(state, edge, minTransferMinutes, maxTransferMinutes)
                         )
+                        .filter((edge) =>
+                            clockWithinRange(edge.arrive_time, arriveFrom, arriveTo)
+                        )
                         .sort((a, b) => a.depAbs - b.depAbs || a.arrAbs - b.arrAbs);
                     if (!candidates.length) continue;
                     const edge = candidates[0];
@@ -2459,6 +2494,11 @@ export async function queryMultiTransferRoutes(q: MultiTransferQueryInput) {
                         .filter((row): row is MultiEdge => Boolean(row))
                         .filter((edge) =>
                             multiEdgeFeasible(state, edge, minTransferMinutes, maxTransferMinutes)
+                        )
+                        .filter(
+                            (edge) =>
+                                state.legs.length > 0 ||
+                                clockWithinRange(edge.start_time, startFrom, startTo)
                         );
                     if (!feasible.length) continue;
                     const bestByStation = new Map<string, MultiEdge>();
