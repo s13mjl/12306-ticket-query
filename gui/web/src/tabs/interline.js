@@ -23,6 +23,8 @@ import {
 } from '../ui.js';
 
 let rootEl = null;
+let discoverDrawerEl = null;
+let discoverKeyHandler = null;
 
 const I = {
     from: null,
@@ -60,6 +62,23 @@ const I = {
     expandedPanels: { time: false, duration: false },
     calendar: { signature: '', loading: false, days: [], meta: null, error: null },
     calendarActive: false,
+    discover: {
+        jobId: '',
+        sig: '',
+        routeText: '',
+        status: 'idle',
+        stage: '',
+        doneCities: 0,
+        totalCities: 0,
+        requests: 0,
+        stations: [],
+        partial: false,
+        cached: false,
+        message: '',
+        startedAt: 0,
+        drawerOpen: false,
+        timer: null,
+    },
 };
 
 const FLAG_DEFS = [
@@ -249,7 +268,7 @@ function renderTable() {
         return;
     }
     if (!I.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>可选填中转站（留空由 12306 推荐），支持同车换乘、同站换乘、换站换乘。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站、日期，并手动输入中转站查询中转方案</div>不知道选哪个中转站？可点击中转输入框旁的「搜索更多中转站」；为避免触发风控会放慢搜索速度（预计 30–60 秒）。</div>`;
         return;
     }
     const filtered = getFilteredPlans();
@@ -577,6 +596,294 @@ function updateFilterControls() {
     syncCollapsibleFilters(bar);
 }
 
+function stopDiscoverPolling() {
+    if (I.discover.timer) {
+        clearTimeout(I.discover.timer);
+        I.discover.timer = null;
+    }
+}
+
+function removeDiscoverDrawer() {
+    I.discover.drawerOpen = false;
+    if (discoverDrawerEl) {
+        discoverDrawerEl.remove();
+        discoverDrawerEl = null;
+    }
+    if (discoverKeyHandler) {
+        document.removeEventListener('keydown', discoverKeyHandler);
+        discoverKeyHandler = null;
+    }
+}
+
+function closeDiscoverDrawer() {
+    I.discover.drawerOpen = false;
+    if (discoverDrawerEl) {
+        discoverDrawerEl.remove();
+        discoverDrawerEl = null;
+    }
+    if (discoverKeyHandler) {
+        document.removeEventListener('keydown', discoverKeyHandler);
+        discoverKeyHandler = null;
+    }
+}
+
+function ensureDiscoverDrawer() {
+    if (discoverDrawerEl && discoverDrawerEl.isConnected) return discoverDrawerEl;
+    const el = document.createElement('div');
+    el.className = 'drawer-root';
+    el.innerHTML = `<div class="drawer-mask" data-drawer-close></div>
+      <aside class="side-drawer" role="dialog" aria-modal="true" aria-label="搜索更多中转站">
+        <div class="drawer-head">
+          <div>
+            <h3>搜索更多中转站</h3>
+            <div class="drawer-sub" data-drawer-sub></div>
+          </div>
+          <button type="button" class="drawer-close" data-drawer-close aria-label="关闭">×</button>
+        </div>
+        <div class="drawer-body">
+          <div class="drawer-warn">
+            <div class="dw-title">为避免触发 12306 风控，需要多等一会儿</div>
+            <div class="dw-text" data-drawer-warn></div>
+          </div>
+          <div data-drawer-content></div>
+        </div>
+      </aside>`;
+    document.body.appendChild(el);
+    el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-drawer-close]')) {
+            closeDiscoverDrawer();
+            return;
+        }
+        const stationBtn = e.target.closest('[data-discover-station]');
+        if (stationBtn) {
+            pickDiscoveredStation(stationBtn.dataset.discoverStation);
+            return;
+        }
+        if (e.target.closest('[data-discover-retry]')) {
+            void openDiscoverSearch(true);
+        }
+    });
+    discoverKeyHandler = (e) => {
+        if (e.key === 'Escape' && I.discover.drawerOpen) closeDiscoverDrawer();
+    };
+    document.addEventListener('keydown', discoverKeyHandler);
+    discoverDrawerEl = el;
+    return el;
+}
+
+function renderDiscoverDrawer() {
+    if (!I.discover.drawerOpen) return;
+    const el = ensureDiscoverDrawer();
+    const sub = el.querySelector('[data-drawer-sub]');
+    if (sub) sub.textContent = I.discover.routeText || '';
+    const warn = el.querySelector('[data-drawer-warn]');
+    if (warn) {
+        warn.textContent =
+            '本次会逐个城市验证直达车，每两次 12306 请求间隔约 1.2 秒。预计需要 30–60 秒（遇到限流重试会更久）。请保持页面打开，不要重复点击或频繁切换日期；关闭侧栏后搜索仍会在后台继续，再次点击「搜索更多中转站」可查看结果。';
+    }
+    const content = el.querySelector('[data-drawer-content]');
+    if (!content) return;
+    const d = I.discover;
+    if (d.status === 'idle' || d.status === 'starting') {
+        content.innerHTML = `<div class="discover-progress">
+          <div class="discover-bar indeterminate"><span></span></div>
+          <div class="discover-stage"><span class="spinner"></span>${esc(d.stage || '正在创建搜索任务…')}</div>
+        </div>`;
+        return;
+    }
+    if (d.status === 'running') {
+        const total = d.totalCities || 0;
+        const done = Math.min(d.doneCities || 0, total || d.doneCities || 0);
+        const pct = total ? Math.max(4, Math.round((done / total) * 100)) : 0;
+        const elapsed = d.startedAt ? Math.max(0, Math.round((Date.now() - d.startedAt) / 1000)) : 0;
+        content.innerHTML = `<div class="discover-progress">
+          <div class="discover-bar ${total ? '' : 'indeterminate'}"><span style="width:${total ? pct : 35}%"></span></div>
+          <div class="discover-stage"><span class="spinner"></span>${esc(d.stage || '正在搜索…')}</div>
+          <div class="discover-meta">
+            <span>候选城市 ${total ? `${done} / ${total}` : '读取中'}</span>
+            <span>已发出 ${d.requests} 次 12306 请求</span>
+            <span>已等待 ${elapsed} 秒</span>
+          </div>
+          <div class="discover-note">放慢速度是为了避免被 12306 判定为高频访问，完成后会在这里列出找到的中转站。</div>
+        </div>`;
+        return;
+    }
+    if (d.status === 'error') {
+        content.innerHTML = `<div class="discover-error">${esc(d.message || '搜索失败，请稍后再试')}</div>
+          <div class="drawer-actions">
+            <button type="button" class="btn primary" data-discover-retry>重新搜索</button>
+            <button type="button" class="btn" data-drawer-close>关闭</button>
+          </div>`;
+        return;
+    }
+    const stations = d.stations || [];
+    const summaryTitle = stations.length
+        ? `发现 ${stations.length} 个可选中转站`
+        : '没有发现可衔接的中转站';
+    const metaParts = [];
+    if (d.message) metaParts.push(d.message);
+    if (d.cached) metaParts.push('未重新请求 12306');
+    if (d.requests) metaParts.push(`本次共发出 ${d.requests} 次请求`);
+    const listHtml = stations.length
+        ? `<div class="discover-list-hint">点击车站会填入「中转」输入框，确认后请点击「查询中转」</div>
+          <div class="discover-stations">
+            ${stations
+                .map(
+                    (station) => `<button type="button" class="discover-station" data-discover-station="${esc(
+                        station.code
+                    )}">
+                      <span class="ds-main"><span class="ds-name">${esc(station.name)}</span><span class="ds-code">${esc(
+                          station.code
+                      )}</span></span>
+                      <span class="ds-meta">${station.city ? `${esc(station.city)} · ` : ''}<span class="ds-action">填入中转</span></span>
+                    </button>`
+                )
+                .join('')}
+          </div>`
+        : `<div class="discover-empty">${esc(d.message || '换个日期或手动输入车站试试。')}</div>`;
+    content.innerHTML = `<div class="discover-summary ${d.partial ? 'warn' : ''}">
+        <div class="ds-title">${summaryTitle}${d.partial ? '（部分数据）' : ''}</div>
+        <div class="ds-sub">${esc(metaParts.join(' · '))}</div>
+      </div>
+      ${listHtml}
+      <div class="drawer-actions">
+        <button type="button" class="btn" data-discover-retry>${d.partial ? '重试搜索' : '重新搜索'}</button>
+        <button type="button" class="btn primary" data-drawer-close>关闭</button>
+      </div>`;
+}
+
+function openDiscoverDrawer() {
+    I.discover.drawerOpen = true;
+    ensureDiscoverDrawer();
+    renderDiscoverDrawer();
+}
+
+function pickDiscoveredStation(code) {
+    const station = (I.discover.stations || []).find(
+        (item) => item.code === String(code || '').toUpperCase()
+    );
+    if (!station || !I.middlePicker) return;
+    const ref = { code: station.code, name: station.name };
+    I.middlePicker.setValue(ref);
+    I.middle = ref;
+    closeDiscoverDrawer();
+    toast(`已填入中转站：${station.name}，请点击「查询中转」`, 'success', { timeout: 3000 });
+}
+
+function applyDiscoverSnapshot(job) {
+    if (!job || job.jobId !== I.discover.jobId) return;
+    I.discover.status = job.status === 'running' ? 'running' : job.status;
+    I.discover.stage = job.stage || '';
+    I.discover.doneCities = Number(job.doneCities) || 0;
+    I.discover.totalCities = Number(job.totalCities) || 0;
+    I.discover.requests = Number(job.requests) || 0;
+    I.discover.stations = Array.isArray(job.stations) ? job.stations : [];
+    I.discover.partial = Boolean(job.partial);
+    I.discover.cached = Boolean(job.cached);
+    I.discover.message = job.message || '';
+}
+
+function scheduleDiscoverPoll(delay = 700) {
+    stopDiscoverPolling();
+    I.discover.timer = setTimeout(async () => {
+        I.discover.timer = null;
+        const jobId = I.discover.jobId;
+        if (!jobId || I.discover.status !== 'running') return;
+        try {
+            const job = await api(
+                `/api/interline/discover-stations?jobId=${encodeURIComponent(jobId)}`
+            );
+            if (I.discover.jobId !== job.jobId) return;
+            applyDiscoverSnapshot(job);
+            renderDiscoverDrawer();
+            if (I.discover.status === 'running') {
+                scheduleDiscoverPoll(700);
+                return;
+            }
+            if (!I.discover.drawerOpen && I.discover.status === 'done') {
+                const count = (I.discover.stations || []).length;
+                toast(
+                    count
+                        ? `已搜索到 ${count} 个中转站，点击「搜索更多中转站」查看`
+                        : '搜索完成，没有发现更多可衔接的中转站',
+                    count ? 'success' : 'warn',
+                    { timeout: 4000 }
+                );
+            }
+        } catch {
+            if (I.discover.jobId === jobId && I.discover.status === 'running') {
+                scheduleDiscoverPoll(1500);
+            }
+        }
+    }, delay);
+}
+
+async function openDiscoverSearch(force = false) {
+    if (!I.fromPicker || !I.toPicker || !I.dateInput) return;
+    const from = I.fromPicker.getValue();
+    const to = I.toPicker.getValue();
+    const date = I.dateInput.value;
+    if (!from || !to) {
+        toast('请先选择出发站和到达站，再搜索更多中转站', 'error');
+        return;
+    }
+    if (from.code === to.code) {
+        toast('出发站和到达站不能相同', 'error');
+        return;
+    }
+    if (!date || date < state.today) {
+        toast('查询日期不能早于今天', 'error');
+        return;
+    }
+    const sig = `${date}|${from.code}|${to.code}`;
+    const routeText = `${from.name} → ${to.name} · ${date}`;
+    const d = I.discover;
+    if (
+        !force &&
+        d.sig === sig &&
+        d.jobId &&
+        (d.status === 'running' || d.status === 'done' || d.status === 'error')
+    ) {
+        d.routeText = routeText;
+        openDiscoverDrawer();
+        if (d.status === 'running') scheduleDiscoverPoll(300);
+        return;
+    }
+    stopDiscoverPolling();
+    d.jobId = '';
+    d.sig = sig;
+    d.routeText = routeText;
+    d.status = 'starting';
+    d.stage = '正在创建搜索任务…';
+    d.doneCities = 0;
+    d.totalCities = 0;
+    d.requests = 0;
+    d.stations = [];
+    d.partial = false;
+    d.cached = false;
+    d.message = '';
+    d.startedAt = Date.now();
+    d.drawerOpen = true;
+    openDiscoverDrawer();
+    try {
+        const job = await api('/api/interline/discover-stations', {
+            method: 'POST',
+            body: { date, from: from.code, to: to.code, force },
+        });
+        if (I.discover.sig !== sig) return;
+        I.discover.jobId = job.jobId;
+        applyDiscoverSnapshot(job);
+        renderDiscoverDrawer();
+        if (I.discover.status === 'running') scheduleDiscoverPoll(500);
+    } catch (error) {
+        if (I.discover.sig !== sig) return;
+        I.discover.status = 'error';
+        I.discover.message = error.message;
+        I.discover.stage = '搜索失败';
+        renderDiscoverDrawer();
+    }
+}
+
 async function runQuery({ recordHistory = true } = {}) {
     I.from = I.fromPicker.getValue();
     I.to = I.toPicker.getValue();
@@ -592,6 +899,11 @@ async function runQuery({ recordHistory = true } = {}) {
     }
     if (!I.date || I.date < state.today) {
         toast('查询日期不能早于今天', 'error');
+        return;
+    }
+    if (!I.middle) {
+        toast('请先手动输入中转站；不知道选哪个可点「搜索更多中转站」', 'error');
+        I.middlePicker.focus();
         return;
     }
     I.loading = true;
@@ -663,6 +975,8 @@ async function runQuery({ recordHistory = true } = {}) {
 }
 
 export function render(container, context) {
+    stopDiscoverPolling();
+    removeDiscoverDrawer();
     rootEl = container;
     const params = context.params?.requery;
     if (params) {
@@ -706,18 +1020,25 @@ export function render(container, context) {
     qgroup.appendChild(toField.field);
     querybar.appendChild(qgroup);
 
+    const middleGroup = document.createElement('div');
+    middleGroup.className = 'middle-query-group';
     const middleField = createStationField({
         label: '中转',
         value: I.middle,
-        placeholder: '可选',
-        allowEmpty: true,
+        placeholder: '必填，如 广州南',
         onChange: (v) => {
             I.middle = v;
         },
     });
     I.middlePicker = middleField.picker;
-    middleField.field.style.flex = '0 0 140px';
-    querybar.appendChild(middleField.field);
+    middleGroup.appendChild(middleField.field);
+    const moreStationsBtn = document.createElement('button');
+    moreStationsBtn.type = 'button';
+    moreStationsBtn.className = 'btn more-stations-btn';
+    moreStationsBtn.textContent = '搜索更多中转站';
+    moreStationsBtn.title = '按当前路线和日期搜索更多中转站（会放慢速度避免触发风控）';
+    middleGroup.appendChild(moreStationsBtn);
+    querybar.appendChild(middleGroup);
 
     const dateField = document.createElement('div');
     dateField.className = 'qfield date-field';
@@ -775,6 +1096,7 @@ export function render(container, context) {
         I.to = a;
     });
     queryBtn.addEventListener('click', () => void runQuery({ recordHistory: true }));
+    moreStationsBtn.addEventListener('click', () => void openDiscoverSearch(false));
     favBtn.addEventListener('click', async () => {
         const from = I.fromPicker.getValue();
         const to = I.toPicker.getValue();
@@ -801,8 +1123,8 @@ export function render(container, context) {
                 I.middle = null;
             }
             I.date = I.dateInput.value || I.date;
-            toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });
-            void runQuery({ recordHistory: true });
+            toast(`已填入收藏路线：${route.from.name} → ${route.to.name}，请输入中转站后查询`, 'success', { timeout: 3000 });
+            I.middlePicker.focus();
         });
     });
 
@@ -1075,7 +1397,12 @@ export function render(container, context) {
     renderStatus();
     if (I.calendarActive && I.from && I.to && !params) void loadCalendar({ force: false });
     if (params) {
-        void runQuery({ recordHistory: true });
+        if (params.middle) {
+            void runQuery({ recordHistory: true });
+        } else {
+            toast('已带入路线信息，请手动输入中转站后查询', 'warn', { timeout: 3000 });
+            I.middlePicker?.focus();
+        }
     }
 }
 

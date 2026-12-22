@@ -379,6 +379,49 @@ table.timetable-table.tt-station-table{min-width:1180px}
 .sw-close{border:0;background:transparent;color:var(--muted);font-size:17px;cursor:pointer;line-height:1;padding:0 2px}
 @keyframes swIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
 
+/* 中转站慢速搜索：按钮 + 侧边抽屉 */
+.middle-query-group{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+.middle-query-group .qfield{flex:0 0 156px;min-width:140px}
+.more-stations-btn{height:34px;padding:0 10px;font-size:12px;white-space:nowrap}
+.drawer-root{position:fixed;inset:0;z-index:420;pointer-events:none}
+.drawer-mask{position:absolute;inset:0;background:rgba(15,23,42,.32);pointer-events:auto;animation:fadeIn .18s ease-out}
+.side-drawer{position:absolute;top:0;right:0;height:100%;width:min(430px,94vw);background:var(--surface);border-left:1px solid var(--border);box-shadow:-12px 0 36px rgba(15,23,42,.2);display:flex;flex-direction:column;pointer-events:auto;animation:drawerIn .22s ease-out}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes drawerIn{from{transform:translateX(100%)}to{transform:translateX(0)}}
+.drawer-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:14px 16px 10px;border-bottom:1px solid var(--border)}
+.drawer-head h3{margin:0;font-size:15px}
+.drawer-sub{font-size:12px;color:var(--muted);margin-top:2px}
+.drawer-close{border:0;background:transparent;color:var(--muted);font-size:22px;line-height:1;cursor:pointer;padding:0 4px}
+.drawer-close:hover{color:var(--text)}
+.drawer-body{padding:12px 16px 16px;overflow:auto;display:flex;flex-direction:column;gap:11px}
+.drawer-warn{border:1px solid #f5d9a8;background:var(--amber-bg, #fff7e6);color:#7c4a03;border-radius:8px;padding:10px 11px}
+.drawer-warn .dw-title{font-size:12.5px;font-weight:700;margin-bottom:3px}
+.drawer-warn .dw-text{font-size:12px;line-height:1.6;color:#8a5a12}
+.discover-progress{display:flex;flex-direction:column;gap:8px}
+.discover-bar{height:8px;border-radius:999px;background:var(--surface-2);border:1px solid var(--border);overflow:hidden;position:relative}
+.discover-bar span{display:block;height:100%;background:var(--brand);border-radius:999px;transition:width .35s ease}
+.discover-bar.indeterminate span{width:35%;animation:discoverIndeterminate 1.2s ease-in-out infinite}
+@keyframes discoverIndeterminate{0%{transform:translateX(-120%)}100%{transform:translateX(320%)}}
+.discover-stage{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;min-height:20px}
+.discover-meta{display:flex;flex-wrap:wrap;gap:4px 12px;font-size:11.5px;color:var(--muted)}
+.discover-note{font-size:11.5px;color:var(--muted);line-height:1.55}
+.discover-summary{border-radius:8px;background:var(--surface-2);border:1px solid var(--border);padding:10px 11px}
+.discover-summary.warn{background:#fff7e6;border-color:#f5d9a8}
+.discover-summary .ds-title{font-size:13.5px;font-weight:700}
+.discover-summary .ds-sub{font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.55}
+.discover-list-hint{font-size:11.5px;color:var(--muted);margin-top:2px}
+.discover-stations{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.discover-station{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;border:1px solid var(--border);background:var(--surface);border-radius:6px;padding:7px 9px;cursor:pointer;font:inherit;color:var(--text);text-align:left}
+.discover-station:hover{border-color:var(--brand);background:var(--brand-soft)}
+.discover-station .ds-main{display:flex;align-items:center;gap:6px;min-width:0}
+.discover-station .ds-name{font-size:13px;font-weight:700}
+.discover-station .ds-code{font-size:10.5px;font-weight:600;color:var(--brand);background:var(--brand-soft);border-radius:3px;padding:0 4px}
+.discover-station .ds-meta{font-size:11.5px;color:var(--muted);white-space:nowrap}
+.discover-station .ds-action{color:var(--brand);font-weight:600}
+.discover-empty,.discover-error{font-size:12.5px;color:var(--muted);border:1px dashed var(--border-strong);border-radius:8px;padding:12px;line-height:1.6}
+.discover-error{color:var(--red);border-color:#fecaca;background:#fef2f2}
+.drawer-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:4px}
+
 /* 起售时间 */
 .sale-hero{display:flex;align-items:center;justify-content:space-between;gap:16px;background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:14px 16px;margin-bottom:10px;flex-wrap:wrap}
 .sale-hero-main{display:flex;flex-direction:column;gap:4px;min-width:0}

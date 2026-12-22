@@ -12,7 +12,7 @@ import type {
     TimetablePairTrain,
     TimetableStationTrain,
 } from './types.js';
-import { resolveStation, toSummary } from './stations.js';
+import { getStationsByCity, resolveStation, toSummary } from './stations.js';
 
 const UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
@@ -900,6 +900,58 @@ const FALLBACK_HUB_STATION_NAMES = [
 const MAX_INTERLINE_HUBS = 4;
 const MAX_GENERATED_PER_FIRST_LEG_GROUP = 80;
 const MAX_OFFICIAL_INTERLINE_PLANS = 60;
+const INTERLINE_LEG_CACHE_TTL = 3 * 60 * 1000;
+const DISCOVERY_GAP_RAW = String(process.env.INTERLINE_DISCOVERY_GAP_MS ?? '').trim();
+const DISCOVERY_GAP_ENV = DISCOVERY_GAP_RAW === '' ? Number.NaN : Number(DISCOVERY_GAP_RAW);
+const DISCOVERY_REQUEST_GAP_MS =
+    Number.isFinite(DISCOVERY_GAP_ENV) && DISCOVERY_GAP_ENV >= 0
+        ? DISCOVERY_GAP_ENV
+        : 1200;
+const DISCOVERY_RETRY_DELAY_MS = 3000;
+const DISCOVERY_MAX_CITIES = 16;
+const DISCOVERY_RESULT_CACHE_TTL = 10 * 60 * 1000;
+
+const interlineLegCache = new Map<string, { at: number; tickets: TicketInfo[] }>();
+
+function interlineLegCacheKey(date: string, fromCode: string, toCode: string): string {
+    return `${date}|${String(fromCode || '').toUpperCase()}|${String(toCode || '').toUpperCase()}`;
+}
+
+function getFreshInterlineLeg(
+    date: string,
+    fromCode: string,
+    toCode: string
+): TicketInfo[] | null {
+    const cached = interlineLegCache.get(interlineLegCacheKey(date, fromCode, toCode));
+    return cached && Date.now() - cached.at < INTERLINE_LEG_CACHE_TTL ? cached.tickets : null;
+}
+
+function storeInterlineLegCache(
+    date: string,
+    fromCode: string,
+    toCode: string,
+    tickets: TicketInfo[]
+): void {
+    const key = interlineLegCacheKey(date, fromCode, toCode);
+    if (interlineLegCache.size >= 500) {
+        const oldestKey = interlineLegCache.keys().next().value;
+        if (oldestKey) interlineLegCache.delete(oldestKey);
+    }
+    interlineLegCache.delete(key);
+    interlineLegCache.set(key, { at: Date.now(), tickets });
+}
+
+async function queryInterlineLegTickets(
+    date: string,
+    fromCode: string,
+    toCode: string
+): Promise<TicketInfo[]> {
+    const cached = getFreshInterlineLeg(date, fromCode, toCode);
+    if (cached) return cached;
+    const tickets = await queryTicketsRaw(date, fromCode, toCode);
+    storeInterlineLegCache(date, fromCode, toCode, tickets);
+    return tickets;
+}
 
 async function fetchLCQueryPages(params: {
     queryUrl: string;
@@ -1113,31 +1165,26 @@ async function generateSoldOutInterlinePlans(params: {
     hubCodes: string[];
     showWZ: boolean;
     restrictHubStation?: StationData | null;
+    includeAvailable?: boolean;
 }): Promise<InterlineInfo[]> {
-    const { date, fromStation, toStation, hubCodes, showWZ, restrictHubStation } = params;
+    const {
+        date,
+        fromStation,
+        toStation,
+        hubCodes,
+        showWZ,
+        restrictHubStation,
+        includeAvailable = false,
+    } = params;
     const generated: InterlineInfo[] = [];
     const seenKeys = new Set<string>();
     for (const hubCode of hubCodes.slice(0, MAX_INTERLINE_HUBS)) {
-        const hubData = resolveStation(hubCode);
-        const hubName = hubData ? cleanStationName(hubData.station_name) : hubCode;
         let firstLegs: TicketInfo[] = [];
         let secondLegs: TicketInfo[] = [];
         try {
             [firstLegs, secondLegs] = await Promise.all([
-                queryTicketsRaw(
-                    date,
-                    fromStation.station_code,
-                    hubCode,
-                    cleanStationName(fromStation.station_name),
-                    hubName
-                ),
-                queryTicketsRaw(
-                    date,
-                    hubCode,
-                    toStation.station_code,
-                    hubName,
-                    cleanStationName(toStation.station_name)
-                ),
+                queryInterlineLegTickets(date, fromStation.station_code, hubCode),
+                queryInterlineLegTickets(date, hubCode, toStation.station_code),
             ]);
         } catch {
             continue;
@@ -1174,8 +1221,8 @@ async function generateSoldOutInterlinePlans(params: {
                 const secondArrive = timeToEpochMinutes(second.arrive_date, second.arrive_time);
                 if (secondArrive === null || secondArrive <= secondStart) continue;
                 const legs = [first, second];
-                // 官方接口已覆盖全有票方案，这里只补充含无票/候补程的方案
-                if (isFullyAvailablePlan(legs)) continue;
+                // 默认只补充含无票/候补程的方案；指定中转站时补全该站全部可行组合
+                if (!includeAvailable && isFullyAvailablePlan(legs)) continue;
                 if (!showWZ) {
                     const requiresNoSeatOnly = legs.some((leg) => {
                         const availableSeats = (leg.prices || []).filter(
@@ -1287,7 +1334,7 @@ export async function queryInterline(q: InterlineQueryInput) {
         Boolean(q.sortReverse),
         0
     );
-    if (q.includeNoTicket !== false) {
+    if (q.includeNoTicket !== false || middleStation) {
         try {
             let hubCodes: string[] = [];
             if (middleStation) {
@@ -1316,9 +1363,16 @@ export async function queryInterline(q: InterlineQueryInput) {
                     hubCodes,
                     showWZ: Boolean(q.showWZ),
                     restrictHubStation: middleStation,
+                    includeAvailable: Boolean(middleStation),
                 });
+                const usableGenerated =
+                    q.includeNoTicket !== false
+                        ? generated
+                        : generated.filter((plan) =>
+                              isFullyAvailablePlan(plan.ticketList || [])
+                          );
                 const filteredGenerated = filterTicketsInfo<InterlineInfo>(
-                    generated,
+                    usableGenerated,
                     flags,
                     q.earliestStartTime ?? 0,
                     q.latestStartTime ?? 24,
@@ -2884,6 +2938,597 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
         endDate,
         days,
     };
+}
+
+export type InterlineDiscoveryStation = {
+    code: string;
+    name: string;
+    city: string;
+};
+
+export type InterlineDiscoveryJob = {
+    jobId: string;
+    status: 'running' | 'done' | 'error';
+    stage: string;
+    doneCities: number;
+    totalCities: number;
+    requests: number;
+    stations: InterlineDiscoveryStation[];
+    partial: boolean;
+    cached: boolean;
+    message: string;
+    createdAt: number;
+    finishedAt: number;
+};
+
+type DiscoveryJobInternal = InterlineDiscoveryJob & {
+    key: string;
+    cancelled?: boolean;
+};
+
+const DISCOVERY_CANCELLED = '__DISCOVERY_CANCELLED__';
+
+type DiscoveryLegPair = {
+    first: TicketInfo;
+    second: TicketInfo;
+    stationCode: string;
+    stationName: string;
+    wait: number;
+};
+
+const discoveryJobs = new Map<string, DiscoveryJobInternal>();
+const discoveryResultCache = new Map<
+    string,
+    { at: number; stations: InterlineDiscoveryStation[] }
+>();
+let lastDiscoveryRequestAt = 0;
+let discoveryQueue: Promise<void> = Promise.resolve();
+
+function snapshotDiscoveryJob(job: DiscoveryJobInternal): InterlineDiscoveryJob {
+    return {
+        jobId: job.jobId,
+        status: job.status,
+        stage: job.stage,
+        doneCities: job.doneCities,
+        totalCities: job.totalCities,
+        requests: job.requests,
+        stations: job.stations.map((station) => ({ ...station })),
+        partial: job.partial,
+        cached: job.cached,
+        message: job.message,
+        createdAt: job.createdAt,
+        finishedAt: job.finishedAt,
+    };
+}
+
+function pruneDiscoveryJobs(): void {
+    const now = Date.now();
+    for (const [id, job] of discoveryJobs) {
+        if (
+            job.status !== 'running' &&
+            now - (job.finishedAt || job.createdAt) > 30 * 60 * 1000
+        ) {
+            discoveryJobs.delete(id);
+        }
+    }
+    while (discoveryJobs.size > 60) {
+        const oldestKey = discoveryJobs.keys().next().value;
+        if (oldestKey) discoveryJobs.delete(oldestKey);
+        else break;
+    }
+}
+
+// 每次真正请求 12306 之前都等待足够间隔，避免短时间内高频访问触发风控
+async function discoveryPacedRequest<T>(
+    job: DiscoveryJobInternal,
+    request: () => Promise<T>
+): Promise<T> {
+    if (job.cancelled) throw new Error(DISCOVERY_CANCELLED);
+    if (lastDiscoveryRequestAt > 0) {
+        const wait = DISCOVERY_REQUEST_GAP_MS - (Date.now() - lastDiscoveryRequestAt);
+        if (wait > 0) await sleep(wait);
+    }
+    if (job.cancelled) throw new Error(DISCOVERY_CANCELLED);
+    lastDiscoveryRequestAt = Date.now();
+    job.requests++;
+    return await request();
+}
+
+async function discoveryRequestWithRetry<T>(
+    job: DiscoveryJobInternal,
+    stage: string,
+    request: () => Promise<T>
+): Promise<T> {
+    job.stage = stage;
+    try {
+        return await discoveryPacedRequest(job, request);
+    } catch (firstError) {
+        if (job.cancelled) throw new Error(DISCOVERY_CANCELLED);
+        const message = firstError instanceof Error ? firstError.message : String(firstError);
+        job.stage = `${stage.replace(/…$/, '')}失败，等待 ${Math.round(
+            DISCOVERY_RETRY_DELAY_MS / 1000
+        )} 秒后重试…`;
+        await sleep(DISCOVERY_RETRY_DELAY_MS);
+        if (job.cancelled) throw new Error(DISCOVERY_CANCELLED);
+        try {
+            return await discoveryPacedRequest(job, request);
+        } catch {
+            throw firstError instanceof Error
+                ? firstError
+                : new Error(message || '12306 请求失败');
+        }
+    }
+}
+
+function pickDiscoveryCityStation(city: string, fallbackCode?: string): StationData | null {
+    const cityName = String(city || '').trim();
+    if (!cityName) return fallbackCode ? resolveStation(fallbackCode) : null;
+    const byCityName = resolveStation(cityName);
+    if (byCityName && cleanStationName(byCityName.station_name) === cityName) {
+        return byCityName;
+    }
+    const list = getStationsByCity(cityName);
+    if (list.length) {
+        const sorted = list.slice().sort((a, b) => {
+            const ai = parseInt(a.station_index || '999', 10);
+            const bi = parseInt(b.station_index || '999', 10);
+            return (
+                (Number.isFinite(ai) ? ai : 999) - (Number.isFinite(bi) ? bi : 999) ||
+                String(a.station_code).localeCompare(String(b.station_code))
+            );
+        });
+        if (sorted[0]) return sorted[0];
+    }
+    return fallbackCode ? resolveStation(fallbackCode) : null;
+}
+
+function pairDiscoveryLegs(firstLegs: TicketInfo[], secondLegs: TicketInfo[]): DiscoveryLegPair[] {
+    type IndexedLeg = { leg: TicketInfo; startEpoch: number; arriveEpoch: number };
+    const byCode = new Map<string, IndexedLeg[]>();
+    const byName = new Map<string, IndexedLeg[]>();
+    const add = (map: Map<string, IndexedLeg[]>, key: string, entry: IndexedLeg) => {
+        if (!key) return;
+        if (!map.has(key)) map.set(key, []);
+        map.get(key)!.push(entry);
+    };
+    for (const leg of secondLegs) {
+        const startEpoch = timeToEpochMinutes(leg.start_date, leg.start_time);
+        const arriveEpoch = timeToEpochMinutes(leg.arrive_date, leg.arrive_time);
+        if (startEpoch === null || arriveEpoch === null || arriveEpoch <= startEpoch) continue;
+        const entry = { leg, startEpoch, arriveEpoch };
+        add(byCode, String(leg.from_station_telecode || '').trim().toUpperCase(), entry);
+        add(byName, cleanStationName(leg.from_station), entry);
+    }
+    for (const list of byCode.values()) list.sort((a, b) => a.startEpoch - b.startEpoch);
+    for (const list of byName.values()) list.sort((a, b) => a.startEpoch - b.startEpoch);
+    const pairs: DiscoveryLegPair[] = [];
+    for (const first of firstLegs) {
+        const firstStart = timeToEpochMinutes(first.start_date, first.start_time);
+        const firstArrive = timeToEpochMinutes(first.arrive_date, first.arrive_time);
+        if (firstStart === null || firstArrive === null) continue;
+        const code = String(first.to_station_telecode || '').trim().toUpperCase();
+        const name = cleanStationName(first.to_station);
+        let candidates = code ? byCode.get(code) || [] : [];
+        if (!candidates.length && name) candidates = byName.get(name) || [];
+        for (const { leg: second, startEpoch: secondStart, arriveEpoch: secondArrive } of candidates) {
+            const wait = secondStart - firstArrive;
+            if (wait < 30 || wait > 6 * 60) continue;
+            if (secondArrive - firstStart <= 0) continue;
+            pairs.push({
+                first,
+                second,
+                stationCode:
+                    code || String(second.from_station_telecode || '').trim().toUpperCase(),
+                stationName: name || cleanStationName(second.from_station),
+                wait,
+            });
+        }
+    }
+    return pairs;
+}
+
+export function getInterlineDiscoveryJob(jobId: string): InterlineDiscoveryJob {
+    const job = discoveryJobs.get(String(jobId || '').trim());
+    if (!job) throw new Error('搜索任务不存在或已过期，请重新搜索');
+    return snapshotDiscoveryJob(job);
+}
+
+export async function startInterlineDiscovery(q: {
+    date: string;
+    from: string;
+    to: string;
+    force?: boolean;
+}): Promise<InterlineDiscoveryJob> {
+    const date = String(q.date || '').trim();
+    if (!isValidDateStr(date)) throw new Error('日期格式应为 yyyy-MM-dd');
+    if (date < getTodayShanghai()) throw new Error('查询日期不能早于今天');
+    const fromStation = resolveStation(q.from);
+    if (!fromStation) throw new Error(`未找到出发站：${q.from}`);
+    const toStation = resolveStation(q.to);
+    if (!toStation) throw new Error(`未找到到达站：${q.to}`);
+    if (fromStation.station_code === toStation.station_code) {
+        throw new Error('出发站和到达站不能相同');
+    }
+    pruneDiscoveryJobs();
+    const key = `${date}|${fromStation.station_code}|${toStation.station_code}`;
+    const now = Date.now();
+    const cached = discoveryResultCache.get(key);
+    const jobId = `d${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    if (!q.force && cached && now - cached.at < DISCOVERY_RESULT_CACHE_TTL) {
+        const cachedJob: DiscoveryJobInternal = {
+            jobId,
+            key,
+            status: 'done',
+            stage: '搜索完成（使用最近 10 分钟内的缓存结果）',
+            doneCities: 0,
+            totalCities: 0,
+            requests: 0,
+            stations: cached.stations.map((station) => ({ ...station })),
+            partial: false,
+            cached: true,
+            message: `共发现 ${cached.stations.length} 个可选中转站（缓存结果）`,
+            createdAt: now,
+            finishedAt: now,
+        };
+        discoveryJobs.set(jobId, cachedJob);
+        return snapshotDiscoveryJob(cachedJob);
+    }
+    // 同一时间只保留一个新的搜索任务，避免旧任务在后台继续发请求
+    for (const existing of discoveryJobs.values()) {
+        if (existing.status === 'running') {
+            existing.cancelled = true;
+            existing.status = 'error';
+            existing.stage = '已取消';
+            existing.message = '已被新的搜索任务取消';
+            existing.finishedAt = Date.now();
+        }
+    }
+    const job: DiscoveryJobInternal = {
+        jobId,
+        key,
+        status: 'running',
+        stage: '排队准备搜索…',
+        doneCities: 0,
+        totalCities: 0,
+        requests: 0,
+        stations: [],
+        partial: false,
+        cached: false,
+        message: '',
+        createdAt: now,
+        finishedAt: 0,
+    };
+    discoveryJobs.set(jobId, job);
+    discoveryQueue = discoveryQueue
+        .then(() => runInterlineDiscoveryJob(job, date, fromStation, toStation))
+        .catch((error) => {
+            if (job.status === 'running') {
+                job.status = 'error';
+                job.message = error instanceof Error ? error.message : String(error);
+                job.stage = '搜索失败';
+                job.finishedAt = Date.now();
+            }
+        });
+    return snapshotDiscoveryJob(job);
+}
+
+async function runInterlineDiscoveryJob(
+    job: DiscoveryJobInternal,
+    date: string,
+    fromStation: StationData,
+    toStation: StationData
+): Promise<void> {
+    if (job.cancelled) return;
+    const officialEntries: string[] = [];
+    const stationPairs = new Map<
+        string,
+        { code: string; name: string; city: string; pairs: number }
+    >();
+    const addStation = (code: string, name: string, city: string, pairs: number) => {
+        const normalizedCode = String(code || '').trim().toUpperCase();
+        const normalizedName = cleanStationName(name);
+        if (!normalizedName) return;
+        if (
+            normalizedCode &&
+            (normalizedCode === fromStation.station_code ||
+                normalizedCode === toStation.station_code)
+        ) {
+            return;
+        }
+        if (
+            !normalizedCode &&
+            (normalizedName === cleanStationName(fromStation.station_name) ||
+                normalizedName === cleanStationName(toStation.station_name))
+        ) {
+            return;
+        }
+        const key = normalizedCode || `name:${normalizedName}`;
+        const existing = stationPairs.get(key);
+        if (existing) {
+            existing.pairs += pairs;
+            if (!existing.city && city) existing.city = city;
+            return;
+        }
+        stationPairs.set(key, { code: normalizedCode, name: normalizedName, city, pairs });
+    };
+
+    // 1) 官方推荐：只取第 1 页（不翻页），拿候选枢纽和单站中转方案
+    try {
+        if (!(lcPathCache && Date.now() < lcPathCache.expiresAt)) {
+            await discoveryPacedRequest(job, () => getLCQueryPath());
+        }
+        const lcPath = await getLCQueryPath();
+        if (!(cookieCache && Date.now() < cookieCache.expiresAt)) {
+            await discoveryPacedRequest(job, () => getCookies());
+        }
+        const cookies = await getCookies();
+        const params = new URLSearchParams({
+            train_date: date,
+            from_station_telecode: fromStation.station_code,
+            to_station_telecode: toStation.station_code,
+            middle_station: '',
+            result_index: '0',
+            can_query: 'Y',
+            isShowWZ: 'Y',
+            purpose_codes: '00',
+            channel: 'E',
+        });
+        const response = await discoveryRequestWithRetry(
+            job,
+            '查询 12306 官方推荐中转站…',
+            () =>
+                fetchJson<InterlineQueryResponse>(`${API_BASE}${lcPath}`, params, {
+                    Cookie: formatCookies(cookies),
+                })
+        );
+        if (response?.data && typeof response.data === 'object') {
+            const entries = Array.isArray(response.data.middleStationList)
+                ? response.data.middleStationList
+                : [];
+            for (const entry of entries) {
+                if (entry) officialEntries.push(String(entry));
+            }
+            const firstPage = Array.isArray(response.data.middleList)
+                ? response.data.middleList
+                : [];
+            for (const plan of parseInterlinesInfo(firstPage, date)) {
+                const name = cleanStationName(plan.middle_station_name);
+                if (!name || /[-→]/.test(name)) continue;
+                const rawCode = String(plan.middle_station_code || '').trim().toUpperCase();
+                const station =
+                    (rawCode && /^[A-Z]{3}$/.test(rawCode) ? resolveStation(rawCode) : null) ||
+                    resolveStation(name);
+                if (!station) continue;
+                addStation(station.station_code, station.station_name, station.city || '', 1);
+            }
+        }
+    } catch {
+        if (job.cancelled) return;
+        job.partial = true;
+        job.message = '官方中转推荐查询失败，已按车站大屏继续查找；结果可能不完整';
+    }
+
+    // 2) 车站大屏：出发站看终到城市，到达站看始发城市
+    let fromBoard: any[] = [];
+    let toBoard: any[] = [];
+    try {
+        fromBoard = await discoveryRequestWithRetry(job, '读取出发站车次大屏…', () =>
+            fetchMultiStationBoardRows(date, fromStation.station_code)
+        );
+    } catch {
+        if (job.cancelled) return;
+        job.partial = true;
+        if (!job.message) job.message = '出发站大屏读取失败，结果可能不完整';
+    }
+    try {
+        toBoard = await discoveryRequestWithRetry(job, '读取到达站车次大屏…', () =>
+            fetchMultiStationBoardRows(date, toStation.station_code)
+        );
+    } catch {
+        if (job.cancelled) return;
+        job.partial = true;
+        if (!job.message) job.message = '到达站大屏读取失败，结果可能不完整';
+    }
+
+    // 3) 候选城市打分：官方候选 + 到达站始发车次×5 + 出发站终到车次×1
+    const cityMap = new Map<
+        string,
+        { city: string; rep: StationData; score: number; sourceCodes: string[] }
+    >();
+    const addCandidateCity = (station: StationData | null | undefined, weight: number) => {
+        if (!station) return;
+        const city = (station.city || '').trim() || cleanStationName(station.station_name);
+        if (!city) return;
+        const code = String(station.station_code || '').trim().toUpperCase();
+        const existing = cityMap.get(city);
+        if (existing) {
+            existing.score += weight;
+            if (code && !existing.sourceCodes.includes(code)) existing.sourceCodes.push(code);
+            return;
+        }
+        const rep = pickDiscoveryCityStation(city, station.station_code);
+        if (!rep) return;
+        cityMap.set(city, { city, rep, score: weight, sourceCodes: code ? [code] : [] });
+    };
+    for (const entry of officialEntries) {
+        const code = String(entry).split('#')[0].trim().toUpperCase();
+        addCandidateCity(resolveStation(code), 1000);
+    }
+    for (const row of fromBoard) {
+        addCandidateCity(
+            resolveStation(String(row?.end_station_telecode || '').toUpperCase()),
+            1
+        );
+    }
+    for (const row of toBoard) {
+        addCandidateCity(
+            resolveStation(String(row?.start_station_telecode || '').toUpperCase()),
+            5
+        );
+    }
+    const candidates = [...cityMap.values()]
+        .map((item) => {
+            const cachedCode = item.sourceCodes.find(
+                (code) =>
+                    Boolean(getFreshInterlineLeg(date, fromStation.station_code, code)) &&
+                    Boolean(getFreshInterlineLeg(date, code, toStation.station_code))
+            );
+            return { ...item, cachedCode };
+        })
+        .sort(
+            (a, b) =>
+                Number(Boolean(b.cachedCode)) - Number(Boolean(a.cachedCode)) ||
+                b.score - a.score ||
+                a.city.localeCompare(b.city, 'zh-CN')
+        )
+        .slice(0, DISCOVERY_MAX_CITIES);
+    job.totalCities = candidates.length;
+    job.stage = candidates.length
+        ? `准备逐个验证 ${candidates.length} 个候选城市…`
+        : '没有找到可验证的候选城市';
+
+    // 4) 逐城验证：每两次 12306 请求间隔约 1.2 秒
+    for (let index = 0; index < candidates.length; index++) {
+        if (job.cancelled) return;
+        const candidate = candidates[index];
+        const queryCode = candidate.cachedCode || candidate.rep.station_code;
+        job.stage = `正在验证候选城市：${candidate.city}（${index + 1}/${candidates.length}）…`;
+        let firstLegs = candidate.cachedCode
+            ? getFreshInterlineLeg(date, fromStation.station_code, queryCode)
+            : null;
+        let secondLegs = candidate.cachedCode
+            ? getFreshInterlineLeg(date, queryCode, toStation.station_code)
+            : null;
+        if (!firstLegs || !secondLegs) {
+            try {
+                firstLegs = await discoveryRequestWithRetry(
+                    job,
+                    `查询 ${fromStation.station_name} → ${candidate.city}（${
+                        index + 1
+                    }/${candidates.length}）…`,
+                    () => queryTicketsRaw(date, fromStation.station_code, queryCode)
+                );
+                storeInterlineLegCache(
+                    date,
+                    fromStation.station_code,
+                    queryCode,
+                    firstLegs
+                );
+                secondLegs = await discoveryRequestWithRetry(
+                    job,
+                    `查询 ${candidate.city} → ${toStation.station_name}（${
+                        index + 1
+                    }/${candidates.length}）…`,
+                    () => queryTicketsRaw(date, queryCode, toStation.station_code)
+                );
+                storeInterlineLegCache(
+                    date,
+                    queryCode,
+                    toStation.station_code,
+                    secondLegs
+                );
+            } catch (error) {
+                if (job.cancelled) return;
+                job.partial = true;
+                job.message = `${
+                    error instanceof Error ? error.message : String(error)
+                }，已保留已发现的中转站，请稍后再试`;
+                job.stage = '遇到 12306 限流/失败，提前结束搜索';
+                break;
+            }
+        }
+        if (firstLegs.length && secondLegs.length) {
+            const firstByStation = new Map<string, TicketInfo[]>();
+            const secondByStation = new Map<string, TicketInfo[]>();
+            const seenLeg = new Set<string>();
+            for (const pair of pairDiscoveryLegs(firstLegs, secondLegs)) {
+                const station =
+                    (pair.stationCode ? resolveStation(pair.stationCode) : null) ||
+                    resolveStation(pair.stationName);
+                if (!station) continue;
+                if (
+                    station.station_code === fromStation.station_code ||
+                    station.station_code === toStation.station_code
+                ) {
+                    continue;
+                }
+                addStation(
+                    station.station_code,
+                    station.station_name,
+                    station.city || candidate.city,
+                    1
+                );
+                const legId = (leg: TicketInfo) =>
+                    `${leg.train_no}|${leg.start_train_code}|${leg.start_date}|${leg.start_time}|${leg.arrive_date}|${leg.arrive_time}`;
+                const firstKey = `${station.station_code}|F|${legId(pair.first)}`;
+                if (!seenLeg.has(firstKey)) {
+                    seenLeg.add(firstKey);
+                    if (!firstByStation.has(station.station_code)) {
+                        firstByStation.set(station.station_code, []);
+                    }
+                    firstByStation.get(station.station_code)!.push(pair.first);
+                }
+                const secondKey = `${station.station_code}|S|${legId(pair.second)}`;
+                if (!seenLeg.has(secondKey)) {
+                    seenLeg.add(secondKey);
+                    if (!secondByStation.has(station.station_code)) {
+                        secondByStation.set(station.station_code, []);
+                    }
+                    secondByStation.get(station.station_code)!.push(pair.second);
+                }
+            }
+            // 把发现的中转站直达腿单独缓存，选中后查询无需再次请求这两段直达
+            for (const [stationCode, legs] of firstByStation) {
+                if (!getFreshInterlineLeg(date, fromStation.station_code, stationCode)) {
+                    storeInterlineLegCache(
+                        date,
+                        fromStation.station_code,
+                        stationCode,
+                        legs
+                    );
+                }
+                const reverseLegs = secondByStation.get(stationCode);
+                if (
+                    reverseLegs &&
+                    !getFreshInterlineLeg(date, stationCode, toStation.station_code)
+                ) {
+                    storeInterlineLegCache(
+                        date,
+                        stationCode,
+                        toStation.station_code,
+                        reverseLegs
+                    );
+                }
+            }
+        }
+        job.doneCities = index + 1;
+    }
+
+    const stations = [...stationPairs.values()]
+        .sort((a, b) => b.pairs - a.pairs || a.name.localeCompare(b.name, 'zh-CN'))
+        .map((item) => ({ code: item.code, name: item.name, city: item.city }));
+    job.stations = stations;
+    job.status = 'done';
+    job.finishedAt = Date.now();
+    job.stage = job.partial ? '搜索结束（部分结果）' : '搜索完成';
+    if (!job.message.trim()) {
+        job.message = job.partial
+            ? '部分查询失败，结果可能不完整，请稍后再试'
+            : stations.length
+              ? `共发现 ${stations.length} 个可选中转站`
+              : '没有发现可衔接的中转站，换个日期或手动输入车站试试';
+    }
+    if (!job.partial) {
+        if (discoveryResultCache.size >= 60) {
+            const oldestKey = discoveryResultCache.keys().next().value;
+            if (oldestKey) discoveryResultCache.delete(oldestKey);
+        }
+        discoveryResultCache.delete(job.key);
+        discoveryResultCache.set(job.key, {
+            at: Date.now(),
+            stations: stations.map((station) => ({ ...station })),
+        });
+    }
 }
 
 export function build12306SearchUrl(

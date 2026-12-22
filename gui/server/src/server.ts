@@ -5,9 +5,11 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { ASSETS } from './assets.generated.js';
 import {
+    getInterlineDiscoveryJob,
     getTodayShanghai,
     queryInterline,
     queryInterlinePriceCalendar,
+    startInterlineDiscovery,
     queryMultiTransferRoutes,
     queryPriceCalendar,
     queryRouteStations,
@@ -276,6 +278,22 @@ async function handleApi(
             limitedNum: body.limitedNum ?? 0,
         });
         sendOk(res, result);
+        return true;
+    }
+    if (path === '/api/interline/discover-stations' && method === 'POST') {
+        const body = await readJsonBody(req);
+        const job = await startInterlineDiscovery({
+            date: body.date,
+            from: body.from,
+            to: body.to,
+            force: Boolean(body.force),
+        });
+        sendOk(res, job);
+        return true;
+    }
+    if (path === '/api/interline/discover-stations' && method === 'GET') {
+        const jobId = url.searchParams.get('jobId') || '';
+        sendOk(res, getInterlineDiscoveryJob(jobId));
         return true;
     }
     if (path === '/api/interline' && method === 'POST') {
