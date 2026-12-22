@@ -353,11 +353,14 @@ export function seatSummaryOf(ticket) {
         .join('; ');
 }
 
-export function buildBuyUrl(fromName, fromCode, toName, toCode, date) {
+export function buildBuyUrl(fromName, fromCode, toName, toCode, date, trainCode = '') {
     // 12306 的余票查询页按原始逗号拆分 fs/ts/flag，不能用 URLSearchParams（会把逗号编码成 %2C 导致站名无法解析、列表空白）
     const fs = `${encodeURIComponent(fromName)},${encodeURIComponent(fromCode)}`;
     const ts = `${encodeURIComponent(toName)},${encodeURIComponent(toCode)}`;
-    return `https://kyfw.12306.cn/otn/leftTicket/init?linktypeid=dc&fs=${fs}&ts=${ts}&date=${encodeURIComponent(date)}&flag=N,N,Y`;
+    // lx_train 是给浏览器扩展「12306 直达预订助手」用的辅助参数：12306 页面会忽略它，扩展据此自动点击该车次的「预订」
+    const trainCodeText = String(trainCode || '').trim().toUpperCase();
+    const trainParam = trainCodeText ? `&lx_train=${encodeURIComponent(trainCodeText)}` : '';
+    return `https://kyfw.12306.cn/otn/leftTicket/init?linktypeid=dc&fs=${fs}&ts=${ts}&date=${encodeURIComponent(date)}&flag=N,N,Y${trainParam}`;
 }
 
 export function parseTrainCodesInput(value) {

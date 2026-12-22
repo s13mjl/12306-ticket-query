@@ -450,7 +450,8 @@ function renderTable() {
                 S.meta.from.code,
                 S.meta.to.name,
                 S.meta.to.code,
-                S.date
+                S.date,
+                ticket.start_train_code
             );
             const sameDay = ticket.arrive_date === ticket.start_date;
             const dayTag = sameDay

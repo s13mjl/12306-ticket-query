@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "12306 直达预订助手",
+  "version": "1.0.0",
+  "description": "配合 12306 查票桌面工具使用：打开带 lx_train 参数的 12306 查询页时，自动点击该车次的「预订」按钮，直达乘客信息页。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://kyfw.12306.cn/otn/leftTicket/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}
