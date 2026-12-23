@@ -19,7 +19,6 @@ dist\12306-gui.exe
 - `gui/shell/`：Rust 托盘外壳，内嵌前端与服务，生成单 exe
 - `gui/scripts/`：构建、车站数据抓取、图标生成与 exe 发布脚本
 - `gui/data/stations.json`：内置全国车站数据
-- `interline-discovery-explained.html`：中转站搜索算法与请求量说明页
 - `browser-extension/12306-booking-helper/`：浏览器扩展（配合「直达余票」：点行尾 12306 后自动点该车次「预订」，直达乘客信息页；安装见该目录 README）
 
 ## 构建
