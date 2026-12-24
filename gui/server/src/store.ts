@@ -87,6 +87,24 @@ function sanitizeStationRef(ref: any): StationRef | null {
     return { code, name };
 }
 
+function sanitizeStationRefList(list: any): StationRef[] {
+    if (!Array.isArray(list)) return [];
+    const result: StationRef[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+        const ref = sanitizeStationRef(item);
+        if (!ref || seen.has(ref.code)) continue;
+        seen.add(ref.code);
+        result.push(ref);
+    }
+    return result;
+}
+
+function historyMiddleCodes(item: { middle?: StationRef | null; middles?: StationRef[] }): string {
+    const refs = item.middles?.length ? item.middles : item.middle ? [item.middle] : [];
+    return refs.map((ref) => ref.code).join(',');
+}
+
 function normalizeData(raw: any): AppData {
     const base = defaultData();
     if (!raw || typeof raw !== 'object') return base;
@@ -150,12 +168,16 @@ function normalizeData(raw: any): AppData {
                 const type = h?.type === 'interline' ? 'interline' : 'direct';
                 if (!from || !to || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
                 const middle = sanitizeStationRef(h?.middle);
+                const middles = sanitizeStationRefList(h?.middles);
+                const middleRef = middle || middles[0] || null;
+                if (middleRef && !middles.length) middles.push(middleRef);
                 return {
                     id: String(h.id || randomUUID()),
                     type,
                     from,
                     to,
-                    middle: middle || null,
+                    middle: middleRef,
+                    middles,
                     date,
                     createdAt: Number(h.createdAt) || Date.now(),
                 };
@@ -279,19 +301,23 @@ export function addHistory(input: {
     from: StationRef;
     to: StationRef;
     middle?: StationRef | null;
+    middles?: StationRef[];
     date: string;
 }): HistoryItem {
     const from = sanitizeStationRef(input.from);
     const to = sanitizeStationRef(input.to);
     if (!from || !to) throw new Error('站点信息无效');
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date)) throw new Error('日期无效');
-    const middle = sanitizeStationRef(input.middle) || null;
+    const middles = sanitizeStationRefList(input.middles);
+    const middle = sanitizeStationRef(input.middle) || middles[0] || null;
+    if (middle && !middles.length) middles.push(middle);
+    const middleCodes = historyMiddleCodes({ middle, middles });
     const existingIndex = data.history.findIndex(
         (h) =>
             h.type === input.type &&
             h.from.code === from.code &&
             h.to.code === to.code &&
-            (h.middle?.code || '') === (middle?.code || '') &&
+            historyMiddleCodes(h) === middleCodes &&
             h.date === input.date
     );
     if (existingIndex >= 0) {
@@ -303,6 +329,7 @@ export function addHistory(input: {
         from,
         to,
         middle,
+        middles,
         date: input.date,
         createdAt: Date.now(),
     };
@@ -447,7 +474,7 @@ export function importBackup(input: { favorites?: any; history?: any }): {
                         h.type === item.type &&
                         h.from.code === item.from.code &&
                         h.to.code === item.to.code &&
-                        (h.middle?.code || '') === (item.middle?.code || '') &&
+                        historyMiddleCodes(h) === historyMiddleCodes(item) &&
                         h.date === item.date
                 )
             ) {

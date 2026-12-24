@@ -414,7 +414,7 @@ export function exportInterline(plans, meta, format) {
     const date = meta.date || '';
     const transferLabel = (p) => (p.same_train ? '同车换乘' : p.same_station ? '同站换乘' : '换站换乘');
     if (format === 'json') {
-        const data = { exportedAt: new Date().toISOString(), date, from: meta.from, to: meta.to, middle: meta.middle, plans };
+        const data = { exportedAt: new Date().toISOString(), date, from: meta.from, to: meta.to, middle: meta.middle, middles: meta.middles || [], plans };
         return { filename: `12306_interline_${from}-${to}_${date}.json`, content: JSON.stringify(data, null, 2), mime: 'application/json', ext: '.json' };
     }
     const headers = [

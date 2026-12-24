@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { on, state } from '../state.js';
-import { createStationField } from '../station-picker.js';
+import { createMultiStationField, createStationField } from '../station-picker.js';
 import { enhanceTimeInputs } from '../time-picker.js';
 import { openRouteFavoritesMenu } from '../route-favorites.js';
 import {
@@ -30,7 +30,7 @@ let discoverKeyHandler = null;
 const I = {
     from: null,
     to: null,
-    middle: null,
+    middles: [],
     date: '',
     showWZ: false,
     limitedNum: 10,
@@ -79,6 +79,7 @@ const I = {
         message: '',
         startedAt: 0,
         drawerOpen: false,
+        picked: new Set(),
         timer: null,
     },
 };
@@ -200,16 +201,11 @@ function getFilteredPlans() {
             ) {
                 return false;
             }
-            if (
-                f.strictMiddle &&
-                I.meta.middle &&
-                !isSameStation(
-                    plan.middle_station_name,
-                    plan.middle_station_code,
-                    I.meta.middle
-                )
-            ) {
-                return false;
+            if (f.strictMiddle && I.meta.middles?.length) {
+                const matchesMiddle = I.meta.middles.some((station) =>
+                    isSameStation(plan.middle_station_name, plan.middle_station_code, station)
+                );
+                if (!matchesMiddle) return false;
             }
         }
         if (f.keywords.length) {
@@ -294,7 +290,7 @@ function renderTable() {
         return;
     }
     if (!I.results) {
-        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>中转站可选：留空按 12306 官方推荐查询；也可以手动输入中转站，或点击中转输入框旁的「搜索更多中转站」查找（为避免触发风控会放慢搜索速度，预计 30–60 秒）。</div>`;
+        box.innerHTML = `<div class="empty"><div class="big">选择出发站、到达站和日期查询中转方案</div>中转站可选（可多选）：留空按 12306 官方推荐查询；也可以手动输入多个中转站，或点击中转输入框旁的「搜索更多中转站」查找后多选（为避免触发风控会放慢搜索速度，预计 30–60 秒）。</div>`;
         return;
     }
     const filtered = getFilteredPlans();
@@ -303,7 +299,7 @@ function renderTable() {
         const strictParts = [];
         if (I.filters.strictFrom) strictParts.push('出发');
         if (I.filters.strictTo) strictParts.push('到达');
-        if (I.filters.strictMiddle && I.meta?.middle) strictParts.push('中转');
+        if (I.filters.strictMiddle && I.meta?.middles?.length) strictParts.push('中转');
         const strictHint = strictParts.length
             ? `（当前启用了严格筛选：${strictParts.join(' + ')}，可尝试关闭它以包含附近车站）`
             : '';
@@ -359,9 +355,10 @@ function renderCalendar() {
         return;
     }
     const range = calendarRange(I.date);
-    const sig = `${I.from.code}|${I.to.code}|${I.middle?.code || ''}|${
+    const middleCodes = (I.middles || []).map((m) => m.code).join(',');
+    const sig = `${I.from.code}|${I.to.code}|${middleCodes}|${
         I.showWZ ? '1' : '0'
-    }|${I.middle && I.filters.strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
+    }|${middleCodes && I.filters.strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
     const days = activeSig ? I.calendar.days : [];
     const loading = I.calendar.loading || !activeSig;
@@ -406,9 +403,9 @@ function renderCalendar() {
 async function loadCalendar({ force = false } = {}) {
     if (!I.calendarActive || !I.from || !I.to) return;
     const range = calendarRange(I.date);
-    const middleCode = I.middle?.code || '';
-    const strictMiddle = Boolean(middleCode && I.filters.strictMiddle);
-    const sig = `${I.from.code}|${I.to.code}|${middleCode}|${
+    const middleCodes = (I.middles || []).map((m) => m.code);
+    const strictMiddle = Boolean(middleCodes.length && I.filters.strictMiddle);
+    const sig = `${I.from.code}|${I.to.code}|${middleCodes.join(',')}|${
         I.showWZ ? '1' : '0'
     }|${strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
     if (!force && I.calendar.signature === sig) {
@@ -425,7 +422,8 @@ async function loadCalendar({ force = false } = {}) {
             body: {
                 from: I.from.code,
                 to: I.to.code,
-                middleStation: middleCode,
+                middleStation: middleCodes.length === 1 ? middleCodes[0] : '',
+                middleStations: middleCodes,
                 strictMiddle,
                 showWZ: I.showWZ,
                 startDate: range.start,
@@ -685,7 +683,11 @@ function ensureDiscoverDrawer() {
         }
         const stationBtn = e.target.closest('[data-discover-station]');
         if (stationBtn) {
-            pickDiscoveredStation(stationBtn.dataset.discoverStation);
+            toggleDiscoveredStation(stationBtn.dataset.discoverStation, stationBtn);
+            return;
+        }
+        if (e.target.closest('[data-discover-apply]')) {
+            applyDiscoveredSelection();
             return;
         }
         if (e.target.closest('[data-discover-retry]')) {
@@ -746,6 +748,7 @@ function renderDiscoverDrawer() {
         return;
     }
     const stations = d.stations || [];
+    const picked = d.picked instanceof Set ? d.picked : new Set();
     const summaryTitle = stations.length
         ? `发现 ${stations.length} 个可选中转站`
         : '没有发现可衔接的中转站';
@@ -754,19 +757,21 @@ function renderDiscoverDrawer() {
     if (d.cached) metaParts.push('未重新请求 12306');
     if (d.requests) metaParts.push(`本次共发出 ${d.requests} 次请求`);
     const listHtml = stations.length
-        ? `<div class="discover-list-hint">点击车站会填入「中转」输入框，确认后请点击「查询中转」</div>
+        ? `<div class="discover-list-hint">可多选多个中转站（点车站切换选中），选好后点「填入所选」填入「中转」输入框，再点「查询中转」</div>
           <div class="discover-stations">
             ${stations
-                .map(
-                    (station) => `<button type="button" class="discover-station" data-discover-station="${esc(
+                .map((station) => {
+                    const code = String(station.code || '').toUpperCase();
+                    const selected = picked.has(code);
+                    return `<button type="button" class="discover-station ${selected ? 'selected' : ''}" data-discover-station="${esc(
                         station.code
                     )}">
                       <span class="ds-main"><span class="ds-name">${esc(station.name)}</span><span class="ds-code">${esc(
                           station.code
                       )}</span></span>
-                      <span class="ds-meta">${station.city ? `${esc(station.city)} · ` : ''}<span class="ds-action">填入中转</span></span>
-                    </button>`
-                )
+                      <span class="ds-meta">${station.city ? `${esc(station.city)} · ` : ''}<span class="ds-action">${selected ? '已选' : '选择'}</span></span>
+                    </button>`;
+                })
                 .join('')}
           </div>`
         : `<div class="discover-empty">${esc(d.message || '换个日期或手动输入车站试试。')}</div>`;
@@ -777,26 +782,61 @@ function renderDiscoverDrawer() {
       ${listHtml}
       <div class="drawer-actions">
         <button type="button" class="btn" data-discover-retry>${d.partial ? '重试搜索' : '重新搜索'}</button>
-        <button type="button" class="btn primary" data-drawer-close>关闭</button>
+        ${
+            stations.length
+                ? `<button type="button" class="btn primary" data-discover-apply ${picked.size ? '' : 'disabled'}>填入所选（${picked.size}）</button>`
+                : ''
+        }
+        <button type="button" class="btn" data-drawer-close>关闭</button>
       </div>`;
 }
 
 function openDiscoverDrawer() {
     I.discover.drawerOpen = true;
+    I.discover.picked = new Set((I.middles || []).map((m) => String(m.code || '').toUpperCase()));
     ensureDiscoverDrawer();
     renderDiscoverDrawer();
 }
 
-function pickDiscoveredStation(code) {
-    const station = (I.discover.stations || []).find(
-        (item) => item.code === String(code || '').toUpperCase()
-    );
-    if (!station || !I.middlePicker) return;
-    const ref = { code: station.code, name: station.name };
-    I.middlePicker.setValue(ref);
-    I.middle = ref;
+function toggleDiscoveredStation(code, btnEl) {
+    const key = String(code || '').toUpperCase();
+    if (!key) return;
+    if (!(I.discover.picked instanceof Set)) I.discover.picked = new Set();
+    if (I.discover.picked.has(key)) I.discover.picked.delete(key);
+    else I.discover.picked.add(key);
+    const selected = I.discover.picked.has(key);
+    if (btnEl) {
+        btnEl.classList.toggle('selected', selected);
+        const action = btnEl.querySelector('.ds-action');
+        if (action) action.textContent = selected ? '已选' : '选择';
+    }
+    updateDiscoverApplyButton();
+}
+
+function updateDiscoverApplyButton() {
+    if (!discoverDrawerEl) return;
+    const btn = discoverDrawerEl.querySelector('[data-discover-apply]');
+    if (!btn) return;
+    const count = I.discover.picked instanceof Set ? I.discover.picked.size : 0;
+    btn.textContent = `填入所选（${count}）`;
+    btn.disabled = count === 0;
+}
+
+function applyDiscoveredSelection() {
+    const pickedCodes = I.discover.picked instanceof Set ? I.discover.picked : new Set();
+    const stations = (I.discover.stations || [])
+        .filter((station) => pickedCodes.has(String(station.code || '').toUpperCase()))
+        .map((station) => ({ code: station.code, name: station.name }));
+    if (!stations.length) {
+        toast('请先在列表中选择中转站', 'warn');
+        return;
+    }
+    if (!I.middlePicker) return;
+    I.middlePicker.setValue(stations);
     closeDiscoverDrawer();
-    toast(`已填入中转站：${station.name}，请点击「查询中转」`, 'success', { timeout: 3000 });
+    toast(`已填入 ${stations.length} 个中转站：${stations.map((s) => s.name).join('、')}，请点击「查询中转」`, 'success', {
+        timeout: 3000,
+    });
 }
 
 function applyDiscoverSnapshot(job) {
@@ -916,7 +956,7 @@ async function openDiscoverSearch(force = false) {
 async function runQuery({ recordHistory = true } = {}) {
     I.from = I.fromPicker.getValue();
     I.to = I.toPicker.getValue();
-    I.middle = I.middlePicker.getValue();
+    I.middles = I.middlePicker.getValue() || [];
     I.date = I.dateInput.value;
     if (!I.from || !I.to) {
         toast('请先选择出发站和到达站', 'error');
@@ -937,13 +977,15 @@ async function runQuery({ recordHistory = true } = {}) {
     renderTable();
     renderStatus();
     try {
+        const middleCodes = I.middles.map((m) => m.code);
         const data = await api('/api/interline', {
             method: 'POST',
             body: {
                 date: I.date,
                 from: I.from.code,
                 to: I.to.code,
-                middleStation: I.middle?.code || '',
+                middleStation: middleCodes.length === 1 ? middleCodes[0] : '',
+                middleStations: middleCodes,
                 showWZ: I.showWZ,
                 // 勾选“只看有票”时仅查询官方有票方案；默认同时补齐候补/无票联程
                 includeNoTicket: !I.filters.onlyAvailable,
@@ -951,7 +993,16 @@ async function runQuery({ recordHistory = true } = {}) {
             },
         });
         I.results = data.plans || [];
-        I.meta = { from: data.from, to: data.to, middle: data.middle, date: data.date };
+        const metaMiddles = (Array.isArray(data.middles) ? data.middles : [])
+            .map((m) => ({ code: m.code, name: m.name || m.code }))
+            .filter((m) => m.code);
+        I.meta = {
+            from: data.from,
+            to: data.to,
+            middle: data.middle,
+            middles: metaMiddles.length ? metaMiddles : I.middles.map((m) => ({ code: m.code, name: m.name })),
+            date: data.date,
+        };
         if (I.filters.keywords.length) {
             const available = new Set();
             for (const plan of I.results) {
@@ -975,7 +1026,10 @@ async function runQuery({ recordHistory = true } = {}) {
                         to: { code: I.meta.to.code, name: I.meta.to.name },
                         middle: I.meta.middle
                             ? { code: I.meta.middle.code, name: I.meta.middle.name }
-                            : null,
+                            : I.meta.middles?.[0]
+                              ? { code: I.meta.middles[0].code, name: I.meta.middles[0].name }
+                              : null,
+                        middles: (I.meta.middles || []).map((m) => ({ code: m.code, name: m.name })),
                         date: I.date,
                     },
                 });
@@ -1007,7 +1061,15 @@ export function render(container, context) {
     if (params) {
         if (params.from) I.from = params.from;
         if (params.to) I.to = params.to;
-        I.middle = params.middle || null;
+        const middleList =
+            Array.isArray(params.middles) && params.middles.length
+                ? params.middles
+                : params.middle
+                  ? [params.middle]
+                  : [];
+        I.middles = middleList
+            .filter((m) => m && m.code)
+            .map((m) => ({ code: m.code, name: m.name || m.code }));
         if (params.date) I.date = params.date;
     }
     if (!I.date || I.date < state.today) I.date = state.today;
@@ -1047,16 +1109,16 @@ export function render(container, context) {
 
     const middleGroup = document.createElement('div');
     middleGroup.className = 'middle-query-group';
-    const middleField = createStationField({
+    const middleField = createMultiStationField({
         label: '中转',
-        value: I.middle,
-        placeholder: '选填，如 广州南',
+        value: I.middles,
+        placeholder: '选填，可多选',
         onChange: (v) => {
-            I.middle = v;
+            I.middles = v;
         },
     });
     middleField.picker.input.title =
-        '选填：留空按 12306 官方推荐的中转站查询；填写后只查经过该站的方案';
+        '选填，可多选：留空按 12306 官方推荐的中转站查询；选择多个中转站后分别查询各中转站并合并结果';
     I.middlePicker = middleField.picker;
     middleGroup.appendChild(middleField.field);
     const moreStationsBtn = document.createElement('button');
@@ -1145,9 +1207,9 @@ export function render(container, context) {
             I.toPicker.setValue(route.to);
             I.from = route.from;
             I.to = route.to;
-            if (I.middlePicker.getValue()) {
-                I.middlePicker.setValue(null);
-                I.middle = null;
+            if (I.middlePicker.getValue().length) {
+                I.middlePicker.setValue([], { silent: true });
+                I.middles = [];
             }
             I.date = I.dateInput.value || I.date;
             toast(`已填入收藏路线并查询：${route.from.name} → ${route.to.name}`, 'success', { timeout: 2500 });

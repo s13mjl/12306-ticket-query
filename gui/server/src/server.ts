@@ -303,6 +303,7 @@ async function handleApi(
             from: body.from,
             to: body.to,
             middleStation: body.middleStation || '',
+            middleStations: body.middleStations,
             showWZ: Boolean(body.showWZ),
             includeNoTicket: body.includeNoTicket !== false,
             trainFilterFlags: body.trainFilterFlags || '',
@@ -367,6 +368,7 @@ async function handleApi(
             from: body.from,
             to: body.to,
             middleStation: body.middleStation || '',
+            middleStations: body.middleStations,
             strictMiddle: body.strictMiddle !== false,
             showWZ: Boolean(body.showWZ),
             startDate: body.startDate,
@@ -383,6 +385,7 @@ async function handleApi(
             from: body.from,
             to: body.to,
             middle: body.middle,
+            middles: body.middles,
             date: body.date,
         });
         sendOk(res, { item, history: getData().history });

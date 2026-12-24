@@ -386,9 +386,18 @@ table.timetable-table.tt-station-table{min-width:1180px}
 @keyframes swIn{from{opacity:0;transform:translateX(14px)}to{opacity:1;transform:none}}
 
 /* 中转站慢速搜索：按钮 + 侧边抽屉 */
-.middle-query-group{display:flex;align-items:center;gap:6px;flex:0 0 auto}
-.middle-query-group .qfield{flex:0 0 156px;min-width:140px}
+.middle-query-group{display:flex;align-items:center;gap:6px;flex:0 1 auto;min-width:0}
+.middle-query-group .qfield{flex:0 1 auto;min-width:156px;max-width:360px}
 .more-stations-btn{height:34px;padding:0 10px;font-size:12px;white-space:nowrap}
+/* 中转站多选输入框 */
+.qfield.multi-station-field{height:auto;min-height:34px;padding:3px 8px;flex-wrap:wrap;row-gap:3px}
+.station-multi{position:relative;flex:1;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.station-multi .msp-chips{display:flex;flex-wrap:wrap;align-items:center;gap:3px}
+.msp-chip{display:inline-flex;align-items:center;gap:1px;background:var(--brand-soft);color:var(--brand);border-radius:4px;padding:0 2px 0 6px;font-size:12px;font-weight:600;line-height:20px;white-space:nowrap}
+.msp-chip button{border:0;background:transparent;color:inherit;cursor:pointer;padding:0 3px;font-size:13px;line-height:1;opacity:.75}
+.msp-chip button:hover{opacity:1;color:var(--red)}
+.qfield .station-multi .msp-input{flex:1 1 70px;width:auto;min-width:70px}
+.station-multi .sp-dropdown{left:0;top:calc(100% + 7px)}
 .drawer-root{position:fixed;inset:0;z-index:420;pointer-events:none}
 .drawer-mask{position:absolute;inset:0;background:rgba(15,23,42,.32);pointer-events:auto;animation:fadeIn .18s ease-out}
 .side-drawer{position:absolute;top:0;right:0;height:100%;width:min(430px,94vw);background:var(--surface);border-left:1px solid var(--border);box-shadow:-12px 0 36px rgba(15,23,42,.2);display:flex;flex-direction:column;pointer-events:auto;animation:drawerIn .22s ease-out}
@@ -419,6 +428,8 @@ table.timetable-table.tt-station-table{min-width:1180px}
 .discover-stations{display:flex;flex-direction:column;gap:6px;margin-top:6px}
 .discover-station{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;border:1px solid var(--border);background:var(--surface);border-radius:6px;padding:7px 9px;cursor:pointer;font:inherit;color:var(--text);text-align:left}
 .discover-station:hover{border-color:var(--brand);background:var(--brand-soft)}
+.discover-station.selected{border-color:var(--brand);background:var(--brand-soft)}
+.discover-station.selected .ds-action{color:var(--brand)}
 .discover-station .ds-main{display:flex;align-items:center;gap:6px;min-width:0}
 .discover-station .ds-name{font-size:13px;font-weight:700}
 .discover-station .ds-code{font-size:10.5px;font-weight:600;color:var(--brand);background:var(--brand-soft);border-radius:3px;padding:0 4px}

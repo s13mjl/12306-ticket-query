@@ -143,6 +143,11 @@ function renderStationsSection(el) {
     </table></div></div>`;
 }
 
+function historyMiddleNames(h) {
+    const list = Array.isArray(h.middles) && h.middles.length ? h.middles : h.middle ? [h.middle] : [];
+    return list.map((m) => m.name).filter(Boolean).join('、');
+}
+
 function renderHistorySection(el) {
     const settings = state.settings;
     el.innerHTML = `
@@ -208,7 +213,8 @@ function renderHistorySection(el) {
       <thead><tr><th>查询时间</th><th>类型</th><th>路线</th><th>日期</th><th>操作</th></tr></thead>
       <tbody>${history
           .map((h) => {
-              const route = `${h.from.name} → ${h.middle ? `${h.middle.name} → ` : ''}${h.to.name}`;
+              const middleNames = historyMiddleNames(h);
+              const route = `${h.from.name} → ${middleNames ? `${middleNames} → ` : ''}${h.to.name}`;
               return `<tr class="data-row">
                 <td class="station">${fmtDateFull(h.createdAt)}</td>
                 <td><span class="tg ${h.type === 'interline' ? 'gold' : ''}">${h.type === 'interline' ? '中转' : '直达'}</span></td>
@@ -340,11 +346,18 @@ function renderSection() {
                 const item = state.history.find((h) => h.id === id);
                 if (item) {
                     if (item.type === 'interline') {
+                        const middles =
+                            Array.isArray(item.middles) && item.middles.length
+                                ? item.middles
+                                : item.middle
+                                  ? [item.middle]
+                                  : [];
                         ctx.navigate('interline', {
                             requery: {
                                 from: item.from,
                                 to: item.to,
                                 middle: item.middle || null,
+                                middles,
                                 date: item.date,
                             },
                         });

@@ -171,6 +171,7 @@ export type HistoryItem = {
     from: StationRef;
     to: StationRef;
     middle?: StationRef | null;
+    middles?: StationRef[];
     date: string;
     createdAt: number;
 };
