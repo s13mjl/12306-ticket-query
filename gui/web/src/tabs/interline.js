@@ -26,6 +26,7 @@ let rootEl = null;
 let ctx = null;
 let discoverDrawerEl = null;
 let discoverKeyHandler = null;
+let querySeq = 0;
 
 const I = {
     from: null,
@@ -1123,6 +1124,7 @@ async function runQuery({ recordHistory = true } = {}) {
         toast('查询日期不能早于今天', 'error');
         return;
     }
+    const seq = ++querySeq;
     I.loading = true;
     I.error = null;
     I.calendarActive = true;
@@ -1149,17 +1151,20 @@ async function runQuery({ recordHistory = true } = {}) {
                 limitedNum: I.limitedNum,
             },
         });
+        // 期间用户又切换了日期/重新查询，旧结果直接丢弃
+        if (seq !== querySeq) return;
         I.results = data.plans || [];
         const metaMiddles = (Array.isArray(data.middles) ? data.middles : [])
             .map((m) => ({ code: m.code, name: m.name || m.code }))
             .filter((m) => m.code);
-        I.meta = {
+        const meta = {
             from: data.from,
             to: data.to,
             middle: data.middle,
             middles: metaMiddles.length ? metaMiddles : I.middles.map((m) => ({ code: m.code, name: m.name })),
             date: data.date,
         };
+        I.meta = meta;
         if (I.filters.keywords.length) {
             const available = new Set();
             for (const plan of I.results) {
@@ -1179,18 +1184,18 @@ async function runQuery({ recordHistory = true } = {}) {
                     method: 'POST',
                     body: {
                         type: 'interline',
-                        from: { code: I.meta.from.code, name: I.meta.from.name },
-                        to: { code: I.meta.to.code, name: I.meta.to.name },
-                        middle: I.meta.middle
-                            ? { code: I.meta.middle.code, name: I.meta.middle.name }
-                            : I.meta.middles?.[0]
-                              ? { code: I.meta.middles[0].code, name: I.meta.middles[0].name }
+                        from: { code: meta.from.code, name: meta.from.name },
+                        to: { code: meta.to.code, name: meta.to.name },
+                        middle: meta.middle
+                            ? { code: meta.middle.code, name: meta.middle.name }
+                            : meta.middles?.[0]
+                              ? { code: meta.middles[0].code, name: meta.middles[0].name }
                               : null,
-                        middles: (I.meta.middles || []).map((m) => ({ code: m.code, name: m.name })),
+                        middles: (meta.middles || []).map((m) => ({ code: m.code, name: m.name })),
                         date: I.date,
                     },
                 });
-                state.history = h.history || state.history;
+                if (seq === querySeq) state.history = h.history || state.history;
             } catch {
                 // 忽略历史记录失败
             }
@@ -1199,6 +1204,7 @@ async function runQuery({ recordHistory = true } = {}) {
         renderStatus();
         void loadCalendar({ force: false });
     } catch (error) {
+        if (seq !== querySeq) return;
         I.loading = false;
         I.results = null;
         I.meta = null;
@@ -1606,9 +1612,10 @@ export function render(container, context) {
     I.els.calendar = calendar;
     calendar.addEventListener('click', (e) => {
         const dayEl = e.target.closest('.day');
-        if (!dayEl || dayEl.classList.contains('loading')) return;
+        if (!dayEl) return;
         const date = dayEl.dataset.date;
-        if (!date) return;
+        if (!date || date === I.date) return;
+        // 加载中也可以直接点日期切换，不用回到顶部输入框改
         I.date = date;
         if (I.dateInput) I.dateInput.value = date;
         void runQuery({ recordHistory: true });
