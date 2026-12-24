@@ -768,7 +768,7 @@ function renderDiscoverDrawer() {
     if (d.cached) metaParts.push('未重新请求 12306');
     if (d.requests) metaParts.push(`本次共发出 ${d.requests} 次请求`);
     const listHtml = stations.length
-        ? `<div class="discover-list-hint">可多选多个中转站（点车站切换选中），选好后点「填入所选」填入「中转」输入框，再点「查询中转」</div>
+        ? `<div class="discover-list-hint">可多选多个中转站（点车站切换选中），选好后点「填入所选」，填入「中转」输入框后会自动查询</div>
           <div class="discover-stations">
             ${stations
                 .map((station) => {
@@ -845,9 +845,13 @@ function applyDiscoveredSelection() {
     if (!I.middlePicker) return;
     I.middlePicker.setValue(stations);
     closeDiscoverDrawer();
-    toast(`已填入 ${stations.length} 个中转站：${stations.map((s) => s.name).join('、')}，请点击「查询中转」`, 'success', {
+    toast(`已填入 ${stations.length} 个中转站：${stations.map((s) => s.name).join('、')}，正在查询…`, 'success', {
         timeout: 3000,
     });
+    // 填入后直接按所选中转站查询，避免列表还停留在上一次的 0 条结果
+    if (I.fromPicker?.getValue() && I.toPicker?.getValue() && I.dateInput?.value) {
+        void runQuery({ recordHistory: true });
+    }
 }
 
 function applyDiscoverSnapshot(job) {
