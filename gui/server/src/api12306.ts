@@ -2823,174 +2823,29 @@ export async function queryPriceCalendar(q: PriceCalendarInput) {
     };
 }
 
-const interlineCalendarCache = new Map<string, { at: number; day: CalendarDay }>();
+// 中转 7 日价格条：直接缓存每天查询到的方案，由前端用与列表完全相同的筛选/最低价规则计算
+// 每天的卡片，保证「上面」与「下面」口径一致（不再由服务端单独算一套汇总）。
+type InterlineCalendarPlanDay = {
+    date: string;
+    plans: InterlineInfo[];
+    error?: string;
+};
+
+const interlineCalendarCache = new Map<string, { at: number; day: InterlineCalendarPlanDay }>();
+const INTERLINE_CALENDAR_CACHE_TTL_MS = 120000;
+const INTERLINE_CALENDAR_CACHE_MAX = 120;
+
+function setInterlineCalendarCache(key: string, day: InterlineCalendarPlanDay): void {
+    interlineCalendarCache.set(key, { at: Date.now(), day });
+    while (interlineCalendarCache.size > INTERLINE_CALENDAR_CACHE_MAX) {
+        const oldest = interlineCalendarCache.keys().next().value;
+        if (oldest === undefined) break;
+        interlineCalendarCache.delete(oldest);
+    }
+}
 
 function roundPrice(value: number): number {
     return Math.round(value * 10) / 10;
-}
-
-function minPriceOf(prices: Price[]): number | null {
-    const values = prices
-        .map((p) => Number(p.price))
-        .filter((n) => Number.isFinite(n) && n > 0);
-    if (!values.length) return null;
-    return Math.min(...values);
-}
-
-type InterlinePlanSummary = {
-    plan: InterlineInfo;
-    allAvailable: boolean;
-    availableTotal: number | null;
-    waitlistCapable: boolean;
-    waitlistTotal: number | null;
-    referencePrice: number | null;
-};
-
-// 每条中转方案：任一程都必须是同一程内可买到的席别；最低总价 = 各程最低可购价之和
-function summarizeInterlinePlan(plan: InterlineInfo): InterlinePlanSummary {
-    const legs = (plan.ticketList || []).filter(Boolean);
-    if (!legs.length) {
-        return {
-            plan,
-            allAvailable: false,
-            availableTotal: null,
-            waitlistCapable: false,
-            waitlistTotal: null,
-            referencePrice: null,
-        };
-    }
-    let allAvailable = true;
-    let availableTotal = 0;
-    let waitlistCapable = true;
-    let waitlistTotal = 0;
-    let hasWaitlist = false;
-    let referenceOk = true;
-    let referenceTotal = 0;
-    for (const leg of legs) {
-        const prices = (leg.prices || []).filter((p) => Number(p.price) > 0);
-        const available = prices.filter((p) => ticketStatusKind(p.num) === 'available');
-        const waitlist = prices.filter((p) => ticketStatusKind(p.num) === 'waitlist');
-        const availableMin = minPriceOf(available);
-        const waitlistMin = minPriceOf(waitlist);
-        if (availableMin !== null) {
-            availableTotal += availableMin;
-        } else {
-            allAvailable = false;
-        }
-        if (availableMin !== null) {
-            waitlistTotal += availableMin;
-        } else if (waitlistMin !== null) {
-            waitlistTotal += waitlistMin;
-            hasWaitlist = true;
-        } else {
-            waitlistCapable = false;
-        }
-        const anyMin = minPriceOf(prices);
-        if (anyMin !== null) {
-            referenceTotal += anyMin;
-        } else {
-            referenceOk = false;
-        }
-    }
-    return {
-        plan,
-        allAvailable,
-        availableTotal: allAvailable ? roundPrice(availableTotal) : null,
-        waitlistCapable: waitlistCapable && hasWaitlist,
-        waitlistTotal: waitlistCapable && hasWaitlist ? roundPrice(waitlistTotal) : null,
-        referencePrice: referenceOk ? roundPrice(referenceTotal) : null,
-    };
-}
-
-function interlinePlanTrainLabel(plan: InterlineInfo): string {
-    return (plan.ticketList || [])
-        .map((leg) => leg.start_train_code)
-        .filter(Boolean)
-        .join('→');
-}
-
-function summarizeInterlineCalendarDay(date: string, plans: InterlineInfo[]): CalendarDay {
-    if (!plans.length) {
-        return {
-            date,
-            price: null,
-            priceTrain: null,
-            status: 'none',
-            statusText: '无方案',
-            trainCount: 0,
-            availableCount: 0,
-        };
-    }
-    const summaries = plans.map(summarizeInterlinePlan);
-    const available = summaries.filter((s) => s.allAvailable && s.availableTotal !== null);
-    if (available.length) {
-        const best = available.reduce((a, b) =>
-            b.availableTotal! < a.availableTotal! ? b : a
-        );
-        return {
-            date,
-            price: best.availableTotal,
-            priceTrain: interlinePlanTrainLabel(best.plan),
-            status: 'available',
-            statusText: '有票',
-            trainCount: plans.length,
-            availableCount: available.length,
-        };
-    }
-    const waitlist = summaries.filter((s) => s.waitlistCapable && s.waitlistTotal !== null);
-    if (waitlist.length) {
-        const best = waitlist.reduce((a, b) =>
-            b.waitlistTotal! < a.waitlistTotal! ? b : a
-        );
-        return {
-            date,
-            price: best.waitlistTotal,
-            priceTrain: interlinePlanTrainLabel(best.plan),
-            status: 'waitlist',
-            statusText: '候补',
-            trainCount: plans.length,
-            availableCount: 0,
-        };
-    }
-    const references = summaries.filter((s) => s.referencePrice !== null);
-    if (!references.length) {
-        return {
-            date,
-            price: null,
-            priceTrain: null,
-            status: 'no_class',
-            statusText: '无席别',
-            trainCount: plans.length,
-            availableCount: 0,
-        };
-    }
-    const best = references.reduce((a, b) =>
-        b.referencePrice! < a.referencePrice! ? b : a
-    );
-    const allLegsNotSale = plans.every((plan) => {
-        const legs = (plan.ticketList || []).filter(Boolean);
-        return legs.length > 0 && legs.every((leg) => leg.sale_state === 'not_sale');
-    });
-    if (allLegsNotSale) {
-        return {
-            date,
-            price: best.referencePrice,
-            priceTrain: interlinePlanTrainLabel(best.plan),
-            status: 'presale',
-            statusText: '未起售',
-            trainCount: plans.length,
-            availableCount: 0,
-        };
-    }
-    return {
-        date,
-        price: best.referencePrice,
-        priceTrain: interlinePlanTrainLabel(best.plan),
-        status: 'none',
-        statusText: '无票',
-        trainCount: plans.length,
-        availableCount: 0,
-    };
 }
 
 export type InterlinePriceCalendarInput = {
@@ -3002,51 +2857,14 @@ export type InterlinePriceCalendarInput = {
     strictTo?: boolean;
     strictMiddle?: boolean;
     showWZ?: boolean;
+    onlyAvailable?: boolean;
     startDate: string;
     endDate: string;
     limitedNum?: number;
 };
 
-function interlineCalendarDayRank(day: CalendarDay): number {
-    switch (day.status) {
-        case 'available':
-            return 0;
-        case 'waitlist':
-            return 1;
-        case 'presale':
-            return 2;
-        case 'no_class':
-            return 3;
-        case 'none':
-            return 4;
-        case 'error':
-            return 5;
-        default:
-            return 6;
-    }
-}
-
-// 多选中转站时按天合并价格条：有票优先，其次候补/未起售等，同状态下取最低价
-function mergeInterlineCalendarDays(date: string, list: CalendarDay[]): CalendarDay {
-    if (list.length <= 1) return list[0];
-    const valid = list.filter((day) => day.status !== 'error');
-    if (!valid.length) return list[0];
-    const best = valid.reduce((a, b) => {
-        const rankDiff = interlineCalendarDayRank(a) - interlineCalendarDayRank(b);
-        if (rankDiff !== 0) return rankDiff < 0 ? a : b;
-        const priceA = a.price ?? Number.POSITIVE_INFINITY;
-        const priceB = b.price ?? Number.POSITIVE_INFINITY;
-        if (priceA !== priceB) return priceB < priceA ? b : a;
-        return a;
-    });
-    return {
-        ...best,
-        date,
-        trainCount: valid.reduce((total, day) => total + (day.trainCount || 0), 0),
-        availableCount: valid.reduce((total, day) => total + (day.availableCount || 0), 0),
-    };
-}
-
+// 中转 7 日价格条：逐日返回与列表查询同口径的方案（同样的严格筛选/无座/只看有票/方案条数），
+// 由前端用与列表完全一致的筛选与最低价算法算出每天的卡片，避免「上面」另算一套导致对不上。
 export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput) {
     const fromStation = resolveStation(q.from);
     if (!fromStation) throw new Error(`未找到出发站：${q.from}`);
@@ -3069,46 +2887,36 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
     }
     if (dates.length === 0) throw new Error('日期范围无效');
     if (cursor <= endDate) throw new Error('一次最多对比 15 天');
-    const limitedNum = Math.min(10, Math.max(1, Number(q.limitedNum) || 10));
+    const limitedNum = Math.min(30, Math.max(1, Number(q.limitedNum) || 10));
     const showWZ = Boolean(q.showWZ);
+    const onlyAvailable = q.onlyAvailable === true;
     // 指定中转站时默认按所选中转站统计（过滤同城其他车站），与列表中「严格筛选-中转」一致
     const strictMiddle = middleStations.length > 0 && q.strictMiddle !== false;
     // 出发/到达严格筛选与列表保持一致，否则会出现“列表 0 条但价格条显示有票”
     const strictFrom = q.strictFrom === true;
     const strictTo = q.strictTo === true;
     const targets: (StationData | null)[] = middleStations.length ? middleStations : [null];
-    const days: CalendarDay[] = [];
+    const days: InterlineCalendarPlanDay[] = [];
     for (let i = 0; i < dates.length; i++) {
         const date = dates[i];
-        const dayCandidates: CalendarDay[] = [];
+        const mergedPlans: InterlineInfo[] = [];
+        const seenKeys = new Set<string>();
+        let successCount = 0;
+        let lastError = '';
         for (let j = 0; j < targets.length; j++) {
             const middleStation = targets[j];
             const key = `${fromStation.station_code}|${toStation.station_code}|${
                 middleStation?.station_code || ''
             }|${strictMiddle ? '1' : '0'}|${strictFrom ? '1' : '0'}|${strictTo ? '1' : '0'}|${
                 showWZ ? '1' : '0'
-            }|${date}`;
+            }|${onlyAvailable ? '1' : '0'}|${limitedNum}|${date}`;
             const cached = interlineCalendarCache.get(key);
-            if (cached && Date.now() - cached.at < 120000) {
-                dayCandidates.push(cached.day);
-                continue;
-            }
-            try {
-                let result = await queryInterline({
-                    date,
-                    from: fromStation.station_code,
-                    to: toStation.station_code,
-                    middleStation: middleStation?.station_code || '',
-                    strictMiddleStation: strictMiddle,
-                    strictFrom,
-                    strictTo,
-                    showWZ,
-                    includeNoTicket: false,
-                    limitedNum,
-                });
-                // 官方接口没有全有票方案时，再补齐候补/无票联程，日期条显示“候补”而不是“查询失败”
-                if (!result.plans.length) {
-                    result = await queryInterline({
+            let day: InterlineCalendarPlanDay | null = null;
+            if (cached && Date.now() - cached.at < INTERLINE_CALENDAR_CACHE_TTL_MS) {
+                day = cached.day;
+            } else {
+                try {
+                    const result = await queryInterline({
                         date,
                         from: fromStation.station_code,
                         to: toStation.station_code,
@@ -3117,28 +2925,33 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                         strictFrom,
                         strictTo,
                         showWZ,
-                        includeNoTicket: true,
+                        // 与列表查询一致：默认补齐候补/无票联程，勾选“只看有票”时只查有票
+                        includeNoTicket: !onlyAvailable,
                         limitedNum,
                     });
+                    day = { date, plans: result.plans || [] };
+                    setInterlineCalendarCache(key, day);
+                } catch (error) {
+                    lastError = error instanceof Error ? error.message : String(error);
+                    day = null;
                 }
-                const day = summarizeInterlineCalendarDay(date, result.plans);
-                interlineCalendarCache.set(key, { at: Date.now(), day });
-                dayCandidates.push(day);
-            } catch (error) {
-                dayCandidates.push({
-                    date,
-                    price: null,
-                    priceTrain: null,
-                    status: 'error',
-                    statusText: '查询失败',
-                    trainCount: 0,
-                    availableCount: 0,
-                    error: error instanceof Error ? error.message : String(error),
-                });
+                if (j < targets.length - 1) await sleep(180);
             }
-            if (j < targets.length - 1) await sleep(180);
+            if (!day) continue;
+            successCount++;
+            for (const plan of day.plans) {
+                const planKey = interlinePlanKey(plan);
+                if (seenKeys.has(planKey)) continue;
+                seenKeys.add(planKey);
+                mergedPlans.push(plan);
+            }
         }
-        days.push(mergeInterlineCalendarDays(date, dayCandidates));
+        if (!successCount && lastError) {
+            days.push({ date, plans: [], error: lastError });
+        } else {
+            mergedPlans.sort(compareInterlinePlan);
+            days.push({ date, plans: mergedPlans });
+        }
         if (i < dates.length - 1) await sleep(180);
     }
     return {

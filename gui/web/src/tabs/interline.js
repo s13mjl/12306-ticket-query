@@ -270,28 +270,11 @@ function lowestPriceHtml(plan, isLowest = false) {
     </div>`;
 }
 
-// 当前筛选条件下价格最低的方案（供列表“最低”标签和选中日期卡片回填使用）
-function filteredLowestPriceInfo() {
-    if (!I.results || !I.results.length) return null;
-    const list = getFilteredPlans();
-    let best = null;
-    for (const plan of list) {
-        const info = planLowestPrice(plan);
-        if (!info) continue;
-        if (!best || info.total < best.total) {
-            best = { total: info.total, kind: info.kind };
-        } else if (info.total === best.total && info.kind === 'available' && best.kind !== 'available') {
-            best.kind = 'available';
-        }
-    }
-    return best;
-}
-
-function getFilteredPlans() {
-    if (!I.results) return [];
-    const f = I.filters;
+// 当前筛选条件（车次字头、时段、精确时间、总历时、只看有票、严格筛选、关键词）过滤 + 排序
+function filterAndSortPlans(results, f, meta) {
+    if (!results) return [];
     const slot = TIME_SLOTS.find((s) => s.key === f.timeSlot) || TIME_SLOTS[0];
-    let list = I.results.filter((plan) => {
+    let list = results.filter((plan) => {
         if (f.flags.length) {
             const flags = computeFlags(plan);
             if (!f.flags.some((flag) => flags.has(flag))) return false;
@@ -302,7 +285,7 @@ function getFilteredPlans() {
         if (!matchesClockRange(plan.arrive_time, f.arriveFrom, f.arriveTo)) return false;
         if (!matchesDurationRange(plan.lishi, f.durationMin, f.durationMax)) return false;
         if (f.onlyAvailable && !planHasAvailableTickets(plan)) return false;
-        if (I.meta) {
+        if (meta) {
             const legs = plan.ticketList || [];
             const firstLeg = legs[0] || {};
             const lastLeg = legs[legs.length - 1] || {};
@@ -311,7 +294,7 @@ function getFilteredPlans() {
                 !isSameStation(
                     firstLeg.from_station || plan.from_station_name,
                     firstLeg.from_station_telecode || plan.from_station_code,
-                    I.meta.from
+                    meta.from
                 )
             ) {
                 return false;
@@ -321,13 +304,13 @@ function getFilteredPlans() {
                 !isSameStation(
                     lastLeg.to_station || plan.end_station_name,
                     lastLeg.to_station_telecode || plan.end_station_code,
-                    I.meta.to
+                    meta.to
                 )
             ) {
                 return false;
             }
-            if (f.strictMiddle && I.meta.middles?.length) {
-                const matchesMiddle = I.meta.middles.some((station) =>
+            if (f.strictMiddle && meta.middles?.length) {
+                const matchesMiddle = meta.middles.some((station) =>
                     isSameStation(plan.middle_station_name, plan.middle_station_code, station)
                 );
                 if (!matchesMiddle) return false;
@@ -366,6 +349,32 @@ function getFilteredPlans() {
         return cmp * dir;
     });
     return list;
+}
+
+function getFilteredPlans() {
+    if (!I.results) return [];
+    return filterAndSortPlans(I.results, I.filters, I.meta);
+}
+
+// 一组方案里的最低价（与列表“最低”标签同一规则：取各方案最低价中的最小值，同价优先有票）
+function lowestPriceSummary(plans) {
+    let best = null;
+    for (const plan of plans || []) {
+        const info = planLowestPrice(plan);
+        if (!info) continue;
+        if (!best || info.total < best.total) {
+            best = { total: info.total, kind: info.kind };
+        } else if (info.total === best.total && info.kind === 'available' && best.kind !== 'available') {
+            best.kind = 'available';
+        }
+    }
+    return best;
+}
+
+// 当前筛选条件下价格最低的方案（供列表“最低”标签和选中日期卡片回填使用）
+function filteredLowestPriceInfo() {
+    if (!I.results || !I.results.length) return null;
+    return lowestPriceSummary(getFilteredPlans());
 }
 
 function legCompactHtml(leg) {
@@ -514,6 +523,83 @@ function calendarRange(selected) {
     return { start, end };
 }
 
+// 7 日价格条查询签名（不含日期范围）：这些参数会改变服务端返回的方案集合
+function calendarQuerySig() {
+    const middleCodes = (I.middles || []).map((m) => m.code).join(',');
+    const strictMiddle = Boolean(middleCodes && I.filters.strictMiddle);
+    return `${I.from.code}|${I.to.code}|${middleCodes}|${I.showWZ ? '1' : '0'}|${
+        strictMiddle ? '1' : '0'
+    }|${I.filters.strictFrom ? '1' : '0'}|${I.filters.strictTo ? '1' : '0'}|${
+        I.filters.onlyAvailable ? '1' : '0'
+    }|${I.limitedNum}`;
+}
+
+// 7 日价格条客户端缓存：key = 查询签名|日期，值 = { date, plans, meta, error }
+const calendarPlanCache = new Map();
+const CALENDAR_PLAN_CACHE_LIMIT = 140;
+function putCalendarPlanCache(key, day) {
+    calendarPlanCache.set(key, day);
+    while (calendarPlanCache.size > CALENDAR_PLAN_CACHE_LIMIT) {
+        const oldest = calendarPlanCache.keys().next().value;
+        if (oldest === undefined) break;
+        calendarPlanCache.delete(oldest);
+    }
+}
+
+function calendarDatesInRange(range) {
+    const dates = [];
+    let cursor = range.start;
+    while (cursor <= range.end) {
+        dates.push(cursor);
+        cursor = addDaysStr(cursor, 1);
+    }
+    return dates;
+}
+
+function cardInfoFromLowest(lowest, tipPrefix) {
+    const kindText = { available: '有票', waitlist: '候补', reference: '无票' };
+    const kindCls = { available: '', waitlist: 'hou', reference: 'none' };
+    const kind = kindText[lowest.kind] ? lowest.kind : 'reference';
+    return {
+        price: money(lowest.total),
+        text: kindText[kind],
+        cls: kindCls[kind],
+        tip: `${tipPrefix}${money(lowest.total)}${kind === 'waitlist' ? '（含候补）' : ''}`,
+    };
+}
+
+// 选中日期：完全依据下方列表（当前筛选条件下的最低价与有票状态），不依赖 7 日价格条
+function activeDayCardInfo() {
+    if (I.loading) return { price: '--', text: '查询中…', cls: '', tip: '', pending: true };
+    if (I.error) return { price: '--', text: '查询失败', cls: 'err', tip: I.error };
+    if (!I.results || !I.meta || I.meta.date !== I.date) {
+        return { price: '--', text: '待查询', cls: 'none', tip: '' };
+    }
+    const lowest = filteredLowestPriceInfo();
+    if (!lowest) return { price: '--', text: '无方案', cls: 'none', tip: '当前筛选条件下没有方案' };
+    return cardInfoFromLowest(lowest, '当前筛选条件下最低价：');
+}
+
+// 其他日期：用该日方案 + 当前筛选条件，按与下方列表完全相同的过滤/最低价规则算卡片
+function calendarDayCardInfo(day) {
+    if (!day) return null;
+    const plans = day.plans || [];
+    if (day.error && !plans.length) {
+        return { price: '--', text: '查询失败', cls: 'err', tip: day.error };
+    }
+    const filtered = filterAndSortPlans(plans, I.filters, day.meta || I.meta);
+    const lowest = lowestPriceSummary(filtered);
+    if (!lowest) {
+        return {
+            price: '--',
+            text: '无方案',
+            cls: 'none',
+            tip: plans.length ? '当前筛选条件下没有方案' : '当天未查到中转方案',
+        };
+    }
+    return cardInfoFromLowest(lowest, '当前筛选条件下最低价：');
+}
+
 function renderCalendar() {
     const box = I.els.calendar;
     if (!box) return;
@@ -522,119 +608,126 @@ function renderCalendar() {
         return;
     }
     const range = calendarRange(I.date);
-    const middleCodes = (I.middles || []).map((m) => m.code).join(',');
-    const sig = `${I.from.code}|${I.to.code}|${middleCodes}|${
-        I.showWZ ? '1' : '0'
-    }|${middleCodes && I.filters.strictMiddle ? '1' : '0'}|${
-        I.filters.strictFrom ? '1' : '0'
-    }|${I.filters.strictTo ? '1' : '0'}|${range.start}|${range.end}`;
+    const qsig = calendarQuerySig();
+    const sig = `${qsig}|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
-    const days = activeSig ? I.calendar.days : [];
-    const loading = I.calendar.loading || !activeSig;
-    if (I.calendar.error && activeSig && !loading) {
-        box.innerHTML = `<div class="infobar warn"><span class="ico">!</span><div class="grow">7 日价格条加载失败：${esc(I.calendar.error)}</div></div>`;
-        return;
+    const dayByDate = new Map();
+    if (activeSig) {
+        for (const day of I.calendar.days || []) dayByDate.set(day.date, day);
     }
-    const byDate = new Map(days.map((d) => [d.date, d]));
-    const dates = [];
-    let cursor = range.start;
-    while (cursor <= range.end) {
-        dates.push(cursor);
-        cursor = addDaysStr(cursor, 1);
-    }
+    const dates = calendarDatesInRange(range);
     box.innerHTML = `<div class="daystrip">${dates
         .map((date) => {
-            const day = byDate.get(date);
-            let price = '--';
-            let statusText = '查询中…';
-            let statusClass = '';
-            if (!loading && day) {
-                price = day.price ? money(day.price) : '--';
-                statusText = day.statusText || '';
-                if (day.status === 'available') statusClass = '';
-                else if (day.status === 'waitlist') statusClass = 'hou';
-                else if (day.status === 'presale') statusClass = 'pre';
-                else if (day.status === 'error') statusClass = 'err';
-                else statusClass = 'none';
-            }
-            let tip =
-                day?.error ||
-                [day?.statusText, day?.priceTrain].filter(Boolean).join(' · ');
-            if (!loading && date === I.date && I.results !== null) {
-                // 选中的日期：用当前筛选条件下的最低价回填，避免和下面列表的最低价对不上
-                const lowest = filteredLowestPriceInfo();
-                if (lowest) {
-                    price = money(lowest.total);
-                    if (lowest.kind === 'available') {
-                        statusText = '有票';
-                        statusClass = '';
-                    } else if (lowest.kind === 'waitlist') {
-                        statusText = '候补';
-                        statusClass = 'hou';
-                    } else {
-                        statusText = '无票';
-                        statusClass = 'none';
-                    }
-                    tip = `当前筛选条件下最低价：${money(lowest.total)}${
-                        lowest.kind === 'waitlist' ? '（含候补）' : ''
-                    }`;
+            let info;
+            if (date === I.date) {
+                info = activeDayCardInfo();
+            } else {
+                const day = dayByDate.get(date) || calendarPlanCache.get(`${qsig}|${date}`) || null;
+                if (day) {
+                    info = calendarDayCardInfo(day);
                 } else {
-                    price = '--';
-                    statusText = '无方案';
-                    statusClass = 'none';
-                    tip = '当前筛选条件下没有方案';
+                    // 还没轮到这一天 / 正在查询：先显示查询中，返回后只更新这一张
+                    info = { price: '--', text: '查询中…', cls: '', tip: '', pending: true };
                 }
             }
-            return `<div class="day ${date === I.date ? 'active' : ''} ${loading ? 'loading' : ''}" data-date="${date}" title="${esc(tip)}">
+            return `<div class="day ${date === I.date ? 'active' : ''} ${
+                info.pending ? 'loading' : ''
+            }" data-date="${date}" title="${esc(info.tip || '')}">
                 <small>${shortDateCN(date)} ${esc(dayLabel(date, state.today))}</small>
-                <strong>${esc(price)}</strong>
-                <span class="${statusClass}">${esc(statusText)}</span>
+                <strong>${esc(info.price)}</strong>
+                <span class="${info.cls || ''}">${esc(info.text)}</span>
             </div>`;
         })
         .join('')}</div>`;
 }
 
+// 逐日加载 7 日价格条：某一天返回就只更新那一张卡片，不再整排一起等
 async function loadCalendar({ force = false } = {}) {
     if (!I.calendarActive || !I.from || !I.to) return;
     const range = calendarRange(I.date);
+    const dates = calendarDatesInRange(range);
+    const qsig = calendarQuerySig();
+    const sig = `${qsig}|${range.start}|${range.end}`;
     const middleCodes = (I.middles || []).map((m) => m.code);
     const strictMiddle = Boolean(middleCodes.length && I.filters.strictMiddle);
     const strictFrom = Boolean(I.filters.strictFrom);
     const strictTo = Boolean(I.filters.strictTo);
-    const sig = `${I.from.code}|${I.to.code}|${middleCodes.join(',')}|${
-        I.showWZ ? '1' : '0'
-    }|${strictMiddle ? '1' : '0'}|${strictFrom ? '1' : '0'}|${strictTo ? '1' : '0'}|${range.start}|${range.end}`;
-    if (!force && I.calendar.signature === sig) {
-        if (I.calendar.days.length || I.calendar.loading) {
-            renderCalendar();
-            return;
-        }
+    const onlyAvailable = Boolean(I.filters.onlyAvailable);
+    if (force) {
+        for (const date of dates) calendarPlanCache.delete(`${qsig}|${date}`);
     }
-    I.calendar = { signature: sig, loading: true, days: [], meta: null, error: null };
-    renderCalendar();
-    try {
-        const data = await api('/api/interline-price-calendar', {
-            method: 'POST',
-            body: {
-                from: I.from.code,
-                to: I.to.code,
-                middleStation: middleCodes.length === 1 ? middleCodes[0] : '',
-                middleStations: middleCodes,
-                strictFrom,
-                strictTo,
-                strictMiddle,
-                showWZ: I.showWZ,
-                startDate: range.start,
-                endDate: range.end,
-                limitedNum: 10,
-            },
-        });
-        if (I.calendar.signature !== sig) return;
-        I.calendar = { signature: sig, loading: false, days: data.days || [], meta: data, error: null };
+    if (I.calendar.signature !== sig) {
+        const cachedDays = [];
+        for (const date of dates) {
+            const hit = calendarPlanCache.get(`${qsig}|${date}`);
+            if (hit) cachedDays.push(hit);
+        }
+        I.calendar = { signature: sig, loading: false, days: cachedDays };
+    }
+    if (I.calendar.loading) {
         renderCalendar();
-    } catch (error) {
+        return;
+    }
+    const have = new Map((I.calendar.days || []).map((day) => [day.date, day]));
+    const missing = dates.filter((date) => {
+        const day = have.get(date);
+        return !day || (day.error && !(day.plans || []).length);
+    });
+    if (!missing.length) {
+        renderCalendar();
+        return;
+    }
+    I.calendar.loading = true;
+    renderCalendar();
+    for (const date of missing) {
         if (I.calendar.signature !== sig) return;
-        I.calendar = { signature: sig, loading: false, days: [], meta: null, error: error.message };
+        let day = null;
+        try {
+            const data = await api('/api/interline-price-calendar', {
+                method: 'POST',
+                body: {
+                    from: I.from.code,
+                    to: I.to.code,
+                    middleStation: middleCodes.length === 1 ? middleCodes[0] : '',
+                    middleStations: middleCodes,
+                    strictFrom,
+                    strictTo,
+                    strictMiddle,
+                    showWZ: I.showWZ,
+                    onlyAvailable,
+                    startDate: date,
+                    endDate: date,
+                    limitedNum: I.limitedNum,
+                },
+            });
+            if (I.calendar.signature !== sig) return;
+            const raw = (data.days || [])[0];
+            day = {
+                date,
+                plans: (raw && raw.plans) || [],
+                error: raw && raw.error ? raw.error : '',
+                meta: {
+                    from: data.from,
+                    to: data.to,
+                    middles: (Array.isArray(data.middles) ? data.middles : []).map((m) => ({
+                        code: m.code,
+                        name: m.name || m.code,
+                    })),
+                    date,
+                },
+            };
+        } catch (error) {
+            if (I.calendar.signature !== sig) return;
+            day = { date, plans: [], error: error.message || String(error), meta: null };
+        }
+        if (I.calendar.signature !== sig) return;
+        putCalendarPlanCache(`${qsig}|${date}`, day);
+        const rest = (I.calendar.days || []).filter((item) => item.date !== date);
+        I.calendar.days = [...rest, day].sort((a, b) => a.date.localeCompare(b.date));
+        renderCalendar();
+    }
+    if (I.calendar.signature === sig) {
+        I.calendar.loading = false;
         renderCalendar();
     }
 }

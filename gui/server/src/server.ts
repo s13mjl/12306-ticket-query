@@ -378,6 +378,7 @@ async function handleApi(
             strictTo: Boolean(body.strictTo),
             strictMiddle: body.strictMiddle !== false,
             showWZ: Boolean(body.showWZ),
+            onlyAvailable: Boolean(body.onlyAvailable),
             startDate: body.startDate,
             endDate: body.endDate,
             limitedNum: body.limitedNum,
