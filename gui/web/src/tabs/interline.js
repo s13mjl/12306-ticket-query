@@ -303,7 +303,12 @@ function renderTable() {
         const strictHint = strictParts.length
             ? `（当前启用了严格筛选：${strictParts.join(' + ')}，可尝试关闭它以包含附近车站）`
             : '';
-        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${I.results.length ? `试试放宽筛选条件${esc(strictHint)}或换一天查询。` : '当天未查到可衔接的中转方案，换个日期或路线试试。'}</div>`;
+        const hintText = I.results.length
+            ? `试试放宽筛选条件${esc(strictHint)}或换一天查询。`
+            : strictParts.length
+              ? `当前启用了严格筛选（${esc(strictParts.join(' + '))}），当天没有严格符合条件的方案，可关闭严格筛选或换一天/换路线试试；也可以点「搜索更多中转站」按当前严格条件查找可选中转站。`
+              : '当天未查到可衔接的中转方案，换个日期或路线试试。';
+        box.innerHTML = `<div class="empty"><div class="big">没有符合条件的中转方案</div>${hintText}</div>`;
         return;
     }
     const buyUrl = buildBuyUrl(I.meta.from.name, I.meta.from.code, I.meta.to.name, I.meta.to.code, I.date);
@@ -358,7 +363,9 @@ function renderCalendar() {
     const middleCodes = (I.middles || []).map((m) => m.code).join(',');
     const sig = `${I.from.code}|${I.to.code}|${middleCodes}|${
         I.showWZ ? '1' : '0'
-    }|${middleCodes && I.filters.strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
+    }|${middleCodes && I.filters.strictMiddle ? '1' : '0'}|${
+        I.filters.strictFrom ? '1' : '0'
+    }|${I.filters.strictTo ? '1' : '0'}|${range.start}|${range.end}`;
     const activeSig = I.calendar.signature === sig;
     const days = activeSig ? I.calendar.days : [];
     const loading = I.calendar.loading || !activeSig;
@@ -405,9 +412,11 @@ async function loadCalendar({ force = false } = {}) {
     const range = calendarRange(I.date);
     const middleCodes = (I.middles || []).map((m) => m.code);
     const strictMiddle = Boolean(middleCodes.length && I.filters.strictMiddle);
+    const strictFrom = Boolean(I.filters.strictFrom);
+    const strictTo = Boolean(I.filters.strictTo);
     const sig = `${I.from.code}|${I.to.code}|${middleCodes.join(',')}|${
         I.showWZ ? '1' : '0'
-    }|${strictMiddle ? '1' : '0'}|${range.start}|${range.end}`;
+    }|${strictMiddle ? '1' : '0'}|${strictFrom ? '1' : '0'}|${strictTo ? '1' : '0'}|${range.start}|${range.end}`;
     if (!force && I.calendar.signature === sig) {
         if (I.calendar.days.length || I.calendar.loading) {
             renderCalendar();
@@ -424,6 +433,8 @@ async function loadCalendar({ force = false } = {}) {
                 to: I.to.code,
                 middleStation: middleCodes.length === 1 ? middleCodes[0] : '',
                 middleStations: middleCodes,
+                strictFrom,
+                strictTo,
                 strictMiddle,
                 showWZ: I.showWZ,
                 startDate: range.start,
@@ -904,8 +915,14 @@ async function openDiscoverSearch(force = false) {
         toast('查询日期不能早于今天', 'error');
         return;
     }
-    const sig = `${date}|${from.code}|${to.code}`;
-    const routeText = `${from.name} → ${to.name} · ${date}`;
+    const strictFrom = Boolean(I.filters.strictFrom);
+    const strictTo = Boolean(I.filters.strictTo);
+    const sig = `${date}|${from.code}|${to.code}|${strictFrom ? '1' : '0'}|${strictTo ? '1' : '0'}`;
+    const strictParts = [];
+    if (strictFrom) strictParts.push('出发');
+    if (strictTo) strictParts.push('到达');
+    const strictSuffix = strictParts.length ? ` · 严格筛选：${strictParts.join('+')}` : '';
+    const routeText = `${from.name} → ${to.name} · ${date}${strictSuffix}`;
     const d = I.discover;
     if (
         !force &&
@@ -937,7 +954,7 @@ async function openDiscoverSearch(force = false) {
     try {
         const job = await api('/api/interline/discover-stations', {
             method: 'POST',
-            body: { date, from: from.code, to: to.code, force },
+            body: { date, from: from.code, to: to.code, force, strictFrom, strictTo },
         });
         if (I.discover.sig !== sig) return;
         I.discover.jobId = job.jobId;
@@ -1335,7 +1352,7 @@ export function render(container, context) {
             } else {
                 renderTable();
                 renderStatus();
-                if (key === 'strictMiddle') void loadCalendar();
+                void loadCalendar();
             }
             return;
         }

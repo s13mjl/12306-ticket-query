@@ -287,6 +287,8 @@ async function handleApi(
             from: body.from,
             to: body.to,
             force: Boolean(body.force),
+            strictFrom: Boolean(body.strictFrom),
+            strictTo: Boolean(body.strictTo),
         });
         sendOk(res, job);
         return true;
@@ -372,6 +374,8 @@ async function handleApi(
             to: body.to,
             middleStation: body.middleStation || '',
             middleStations: body.middleStations,
+            strictFrom: Boolean(body.strictFrom),
+            strictTo: Boolean(body.strictTo),
             strictMiddle: body.strictMiddle !== false,
             showWZ: Boolean(body.showWZ),
             startDate: body.startDate,

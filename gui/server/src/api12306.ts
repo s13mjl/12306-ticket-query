@@ -2998,6 +2998,8 @@ export type InterlinePriceCalendarInput = {
     to: string;
     middleStation?: string;
     middleStations?: string[];
+    strictFrom?: boolean;
+    strictTo?: boolean;
     strictMiddle?: boolean;
     showWZ?: boolean;
     startDate: string;
@@ -3071,6 +3073,9 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
     const showWZ = Boolean(q.showWZ);
     // 指定中转站时默认按所选中转站统计（过滤同城其他车站），与列表中「严格筛选-中转」一致
     const strictMiddle = middleStations.length > 0 && q.strictMiddle !== false;
+    // 出发/到达严格筛选与列表保持一致，否则会出现“列表 0 条但价格条显示有票”
+    const strictFrom = q.strictFrom === true;
+    const strictTo = q.strictTo === true;
     const targets: (StationData | null)[] = middleStations.length ? middleStations : [null];
     const days: CalendarDay[] = [];
     for (let i = 0; i < dates.length; i++) {
@@ -3080,7 +3085,9 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
             const middleStation = targets[j];
             const key = `${fromStation.station_code}|${toStation.station_code}|${
                 middleStation?.station_code || ''
-            }|${strictMiddle ? '1' : '0'}|${showWZ ? '1' : '0'}|${date}`;
+            }|${strictMiddle ? '1' : '0'}|${strictFrom ? '1' : '0'}|${strictTo ? '1' : '0'}|${
+                showWZ ? '1' : '0'
+            }|${date}`;
             const cached = interlineCalendarCache.get(key);
             if (cached && Date.now() - cached.at < 120000) {
                 dayCandidates.push(cached.day);
@@ -3093,6 +3100,8 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                     to: toStation.station_code,
                     middleStation: middleStation?.station_code || '',
                     strictMiddleStation: strictMiddle,
+                    strictFrom,
+                    strictTo,
                     showWZ,
                     includeNoTicket: false,
                     limitedNum,
@@ -3105,6 +3114,8 @@ export async function queryInterlinePriceCalendar(q: InterlinePriceCalendarInput
                         to: toStation.station_code,
                         middleStation: middleStation?.station_code || '',
                         strictMiddleStation: strictMiddle,
+                        strictFrom,
+                        strictTo,
                         showWZ,
                         includeNoTicket: true,
                         limitedNum,
@@ -3339,6 +3350,8 @@ export async function startInterlineDiscovery(q: {
     from: string;
     to: string;
     force?: boolean;
+    strictFrom?: boolean;
+    strictTo?: boolean;
 }): Promise<InterlineDiscoveryJob> {
     const date = String(q.date || '').trim();
     if (!isValidDateStr(date)) throw new Error('日期格式应为 yyyy-MM-dd');
@@ -3350,8 +3363,12 @@ export async function startInterlineDiscovery(q: {
     if (fromStation.station_code === toStation.station_code) {
         throw new Error('出发站和到达站不能相同');
     }
+    const strictFrom = q.strictFrom === true;
+    const strictTo = q.strictTo === true;
     pruneDiscoveryJobs();
-    const key = `${date}|${fromStation.station_code}|${toStation.station_code}`;
+    const key = `${date}|${fromStation.station_code}|${toStation.station_code}|${
+        strictFrom ? '1' : '0'
+    }|${strictTo ? '1' : '0'}`;
     const now = Date.now();
     const cached = discoveryResultCache.get(key);
     const jobId = `d${now.toString(36)}${Math.random().toString(36).slice(2, 8)}`;
@@ -3401,7 +3418,7 @@ export async function startInterlineDiscovery(q: {
     };
     discoveryJobs.set(jobId, job);
     discoveryQueue = discoveryQueue
-        .then(() => runInterlineDiscoveryJob(job, date, fromStation, toStation))
+        .then(() => runInterlineDiscoveryJob(job, date, fromStation, toStation, strictFrom, strictTo))
         .catch((error) => {
             if (job.status === 'running') {
                 job.status = 'error';
@@ -3417,7 +3434,9 @@ async function runInterlineDiscoveryJob(
     job: DiscoveryJobInternal,
     date: string,
     fromStation: StationData,
-    toStation: StationData
+    toStation: StationData,
+    strictFrom = false,
+    strictTo = false
 ): Promise<void> {
     if (job.cancelled) return;
     const officialEntries: string[] = [];
@@ -3493,6 +3512,9 @@ async function runInterlineDiscoveryJob(
                 ? response.data.middleList
                 : [];
             for (const plan of parseInterlinesInfo(firstPage, date)) {
+                // 严格筛选开启时，官方推荐里不满足出发/到达站的方案不作为可选中转站
+                if (strictFrom && !planMatchesFromStation(plan, fromStation)) continue;
+                if (strictTo && !planMatchesToStation(plan, toStation)) continue;
                 const name = cleanStationName(plan.middle_station_name);
                 if (!name || /[-→]/.test(name)) continue;
                 const rawCode = String(plan.middle_station_code || '').trim().toUpperCase();
@@ -3643,6 +3665,27 @@ async function runInterlineDiscoveryJob(
             const secondByStation = new Map<string, TicketInfo[]>();
             const seenLeg = new Set<string>();
             for (const pair of pairDiscoveryLegs(firstLegs, secondLegs)) {
+                // 严格筛选开启时，只认第一程确实从所选出发站出发、最后一程确实到达所选到达站的组合
+                if (
+                    strictFrom &&
+                    !stationRefMatches(
+                        pair.first.from_station,
+                        pair.first.from_station_telecode,
+                        fromStation
+                    )
+                ) {
+                    continue;
+                }
+                if (
+                    strictTo &&
+                    !stationRefMatches(
+                        pair.second.to_station,
+                        pair.second.to_station_telecode,
+                        toStation
+                    )
+                ) {
+                    continue;
+                }
                 const station =
                     (pair.stationCode ? resolveStation(pair.stationCode) : null) ||
                     resolveStation(pair.stationName);
