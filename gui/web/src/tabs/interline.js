@@ -356,22 +356,23 @@ function getFilteredPlans() {
     return filterAndSortPlans(I.results, I.filters, I.meta);
 }
 
-// 一组方案里的最低价（与列表“最低”标签同一规则：取各方案最低价中的最小值，同价优先有票）
+// 日期卡片用的汇总：有全程有票的方案时只报「有票」的最低价（候补再便宜也不代表有票）；
+// 没有全程有票方案才退到候补最低价，最后才是无票参考价。方案范围与筛选条件完全取自下方列表。
 function lowestPriceSummary(plans) {
-    let best = null;
+    const bestByKind = { available: null, waitlist: null, reference: null };
     for (const plan of plans || []) {
         const info = planLowestPrice(plan);
         if (!info) continue;
-        if (!best || info.total < best.total) {
-            best = { total: info.total, kind: info.kind };
-        } else if (info.total === best.total && info.kind === 'available' && best.kind !== 'available') {
-            best.kind = 'available';
+        const kind = bestByKind[info.kind] !== undefined ? info.kind : 'reference';
+        const cur = bestByKind[kind];
+        if (!cur || info.total < cur.total) {
+            bestByKind[kind] = { total: info.total, kind };
         }
     }
-    return best;
+    return bestByKind.available || bestByKind.waitlist || bestByKind.reference || null;
 }
 
-// 当前筛选条件下价格最低的方案（供列表“最低”标签和选中日期卡片回填使用）
+// 当前筛选条件下卡片汇总用的最低价（选中日期卡片与 7 日价格条共用）
 function filteredLowestPriceInfo() {
     if (!I.results || !I.results.length) return null;
     return lowestPriceSummary(getFilteredPlans());
@@ -556,19 +557,23 @@ function calendarDatesInRange(range) {
     return dates;
 }
 
-function cardInfoFromLowest(lowest, tipPrefix) {
+function cardInfoFromLowest(lowest) {
     const kindText = { available: '有票', waitlist: '候补', reference: '无票' };
     const kindCls = { available: '', waitlist: 'hou', reference: 'none' };
     const kind = kindText[lowest.kind] ? lowest.kind : 'reference';
+    let tip;
+    if (kind === 'available') tip = `当前筛选条件下全程有票最低价：${money(lowest.total)}`;
+    else if (kind === 'waitlist') tip = `当前筛选条件下没有全程有票的方案，候补最低价：${money(lowest.total)}`;
+    else tip = `当前筛选条件下无有票/候补方案，参考最低价：${money(lowest.total)}`;
     return {
         price: money(lowest.total),
         text: kindText[kind],
         cls: kindCls[kind],
-        tip: `${tipPrefix}${money(lowest.total)}${kind === 'waitlist' ? '（含候补）' : ''}`,
+        tip,
     };
 }
 
-// 选中日期：完全依据下方列表（当前筛选条件下的最低价与有票状态），不依赖 7 日价格条
+// 选中日期：完全依据下方列表（当前筛选条件下的有票最低价/状态），不依赖 7 日价格条
 function activeDayCardInfo() {
     if (I.loading) return { price: '--', text: '查询中…', cls: '', tip: '', pending: true };
     if (I.error) return { price: '--', text: '查询失败', cls: 'err', tip: I.error };
@@ -577,7 +582,7 @@ function activeDayCardInfo() {
     }
     const lowest = filteredLowestPriceInfo();
     if (!lowest) return { price: '--', text: '无方案', cls: 'none', tip: '当前筛选条件下没有方案' };
-    return cardInfoFromLowest(lowest, '当前筛选条件下最低价：');
+    return cardInfoFromLowest(lowest);
 }
 
 // 其他日期：用该日方案 + 当前筛选条件，按与下方列表完全相同的过滤/最低价规则算卡片
@@ -597,7 +602,7 @@ function calendarDayCardInfo(day) {
             tip: plans.length ? '当前筛选条件下没有方案' : '当天未查到中转方案',
         };
     }
-    return cardInfoFromLowest(lowest, '当前筛选条件下最低价：');
+    return cardInfoFromLowest(lowest);
 }
 
 function renderCalendar() {
