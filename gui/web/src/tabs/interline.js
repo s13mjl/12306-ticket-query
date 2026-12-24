@@ -215,20 +215,40 @@ function planLowestPrice(plan) {
     return info;
 }
 
-function lowestPriceHtml(plan) {
+function lowestPriceHtml(plan, isLowest = false) {
     const info = planLowestPrice(plan);
     if (!info) return '<span class="station">—</span>';
     const kindText =
         info.kind === 'available' ? '全程有票最低价' : info.kind === 'waitlist' ? '候补最低价' : '参考最低价（当前无票）';
-    // 只在非全程有票时标注状态，不在每行贴“最低”字样（列名已是“最低价”）
-    const tagHtml =
-        info.kind === 'available'
-            ? ''
-            : `<span class="pp-tag ${info.kind === 'waitlist' ? 'hou' : 'no'}">${info.kind === 'waitlist' ? '候补' : '无票'}</span>`;
+    const tags = [];
+    // 只在当前筛选结果里价格最低的方案上标“最低”；候补/无票这类状态仍单独标注
+    if (isLowest) tags.push('<span class="pp-tag low" title="当前筛选条件下价格最低的方案">最低</span>');
+    if (info.kind !== 'available') {
+        tags.push(
+            `<span class="pp-tag ${info.kind === 'waitlist' ? 'hou' : 'no'}">${info.kind === 'waitlist' ? '候补' : '无票'}</span>`
+        );
+    }
     return `<div class="plan-price ${info.kind}" title="${esc(`${kindText}：${info.detail}`)}">
-        <div class="pp-line"><span class="pp-num">${money(info.total)}</span>${tagHtml}</div>
+        <div class="pp-line"><span class="pp-num">${money(info.total)}</span>${tags.join('')}</div>
         <div class="pp-seats">${esc(info.seats.filter(Boolean).join(' + '))}</div>
     </div>`;
+}
+
+// 当前筛选条件下价格最低的方案（供列表“最低”标签和选中日期卡片回填使用）
+function filteredLowestPriceInfo() {
+    if (!I.results || !I.results.length) return null;
+    const list = getFilteredPlans();
+    let best = null;
+    for (const plan of list) {
+        const info = planLowestPrice(plan);
+        if (!info) continue;
+        if (!best || info.total < best.total) {
+            best = { total: info.total, kind: info.kind };
+        } else if (info.total === best.total && info.kind === 'available' && best.kind !== 'available') {
+            best.kind = 'available';
+        }
+    }
+    return best;
 }
 
 function getFilteredPlans() {
@@ -355,6 +375,8 @@ function planDetailHtml(plan) {
 function renderTable() {
     const box = I.els.table;
     if (!box) return;
+    // 列表变化时同步刷新日期卡片（选中日期用当前筛选结果的最低价回填）
+    renderCalendar();
     renderKeywordOptions();
     if (I.error) {
         box.innerHTML = `<div class="error-box">${esc(I.error)}</div>`;
@@ -387,6 +409,13 @@ function renderTable() {
         return;
     }
     const buyUrl = buildBuyUrl(I.meta.from.name, I.meta.from.code, I.meta.to.name, I.meta.to.code, I.date);
+    let cheapestTotal = null;
+    for (const plan of filtered) {
+        const priceInfo = planLowestPrice(plan);
+        if (priceInfo && (cheapestTotal === null || priceInfo.total < cheapestTotal)) {
+            cheapestTotal = priceInfo.total;
+        }
+    }
     const rows = filtered
         .map((plan, idx) => {
             const key = `${plan.start_date}|${plan.start_time}|${plan.start_train_code}|${plan.middle_station_name}|${plan.arrive_time}|${idx}`;
@@ -395,10 +424,12 @@ function renderTable() {
             const legs = plan.ticketList || [];
             const legCells = [0, 1].map((i) => legCompactHtml(legs[i])).join('');
             const dateLine = `${plan.start_date}${plan.arrive_date && plan.arrive_date !== plan.start_date ? ' → ' + esc(plan.arrive_date) : ''} · 历时 ${esc(plan.lishi)}`;
+            const planPrice = planLowestPrice(plan);
+            const isLowest = cheapestTotal !== null && planPrice && planPrice.total === cheapestTotal;
             const row = `<tr class="data-row ${expanded ? 'selected' : ''}" data-key="${esc(key)}">
                 <td><div class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</div><div class="station">${dateLine}</div></td>
                 <td><div class="route-line">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div></td>
-                <td class="plan-price-cell">${lowestPriceHtml(plan)}</td>
+                <td class="plan-price-cell">${lowestPriceHtml(plan, isLowest)}</td>
                 <td><div class="transfer-cell"><span class="tg ${tr.cls}">${esc(tr.text)}</span><span class="station">等待 ${esc(plan.wait_time || '--')}</span></div></td>
                 <td>${legs.map((l) => ttCodeLink(l.start_train_code, l.start_date || plan.start_date || I.date)).join(' → ')}</td>
                 ${legCells}
@@ -471,9 +502,34 @@ function renderCalendar() {
                 else if (day.status === 'error') statusClass = 'err';
                 else statusClass = 'none';
             }
-            const tip =
+            let tip =
                 day?.error ||
                 [day?.statusText, day?.priceTrain].filter(Boolean).join(' · ');
+            if (!loading && date === I.date && I.results !== null) {
+                // 选中的日期：用当前筛选条件下的最低价回填，避免和下面列表的最低价对不上
+                const lowest = filteredLowestPriceInfo();
+                if (lowest) {
+                    price = money(lowest.total);
+                    if (lowest.kind === 'available') {
+                        statusText = '有票';
+                        statusClass = '';
+                    } else if (lowest.kind === 'waitlist') {
+                        statusText = '候补';
+                        statusClass = 'hou';
+                    } else {
+                        statusText = '无票';
+                        statusClass = 'none';
+                    }
+                    tip = `当前筛选条件下最低价：${money(lowest.total)}${
+                        lowest.kind === 'waitlist' ? '（含候补）' : ''
+                    }`;
+                } else {
+                    price = '--';
+                    statusText = '无方案';
+                    statusClass = 'none';
+                    tip = '当前筛选条件下没有方案';
+                }
+            }
             return `<div class="day ${date === I.date ? 'active' : ''} ${loading ? 'loading' : ''}" data-date="${date}" title="${esc(tip)}">
                 <small>${shortDateCN(date)} ${esc(dayLabel(date, state.today))}</small>
                 <strong>${esc(price)}</strong>
