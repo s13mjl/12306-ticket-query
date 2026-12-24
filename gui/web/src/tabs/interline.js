@@ -162,6 +162,72 @@ function planHasAvailableTickets(plan) {
     return legs.every((leg) => (leg.prices || []).some((price) => seatInfo(price.num).available));
 }
 
+const planPriceCache = new WeakMap();
+
+function cheapestSeat(prices) {
+    if (!prices.length) return null;
+    return prices.reduce((best, item) =>
+        Number(item.price) < Number(best.price) ? item : best
+    );
+}
+
+// 每条中转方案的最低价：全程有票时取各程最低可购价之和；否则依次退到可候补组合、任意席别参考价
+function planLowestPrice(plan) {
+    if (!plan || typeof plan !== 'object') return null;
+    if (planPriceCache.has(plan)) return planPriceCache.get(plan);
+    const legs = (plan.ticketList || []).filter(Boolean);
+    if (!legs.length) {
+        planPriceCache.set(plan, null);
+        return null;
+    }
+    const legInfos = legs.map((leg) => {
+        const prices = (leg.prices || []).filter((p) => Number(p.price) > 0);
+        return {
+            availBest: cheapestSeat(prices.filter((p) => seatInfo(p.num).available)),
+            waitBest: cheapestSeat(prices.filter((p) => String(p.num ?? '').trim() === '候补')),
+            anyBest: cheapestSeat(prices),
+        };
+    });
+    let kind = 'available';
+    let picks = legInfos.map((x) => x.availBest);
+    if (!picks.every(Boolean)) {
+        kind = 'waitlist';
+        picks = legInfos.map((x) => x.availBest || x.waitBest);
+        if (!picks.every(Boolean)) {
+            kind = 'reference';
+            picks = legInfos.map((x) => x.anyBest);
+            if (!picks.every(Boolean)) {
+                planPriceCache.set(plan, null);
+                return null;
+            }
+        }
+    }
+    const totalRaw = picks.reduce((sum, p) => sum + Number(p.price), 0);
+    const info = {
+        total: Math.round(totalRaw * 10) / 10,
+        kind,
+        seats: picks.map((p) => p.seat_name || ''),
+        detail: picks
+            .map((p) => `${p.seat_name || '席别'} ${money(p.price)}`)
+            .join(' + ') + ` = ${money(Math.round(totalRaw * 10) / 10)}`,
+    };
+    planPriceCache.set(plan, info);
+    return info;
+}
+
+function lowestPriceHtml(plan) {
+    const info = planLowestPrice(plan);
+    if (!info) return '<span class="station">—</span>';
+    const kindText =
+        info.kind === 'available' ? '全程有票最低价' : info.kind === 'waitlist' ? '候补最低价' : '参考最低价（当前无票）';
+    const tagText = info.kind === 'available' ? '最低' : info.kind === 'waitlist' ? '候补' : '无票';
+    const tagCls = info.kind === 'available' ? 'ok' : info.kind === 'waitlist' ? 'hou' : 'no';
+    return `<div class="plan-price ${info.kind}" title="${esc(`${kindText}：${info.detail}`)}">
+        <div class="pp-line"><span class="pp-num">${money(info.total)}</span><span class="pp-tag ${tagCls}">${tagText}</span></div>
+        <div class="pp-seats">${esc(info.seats.filter(Boolean).join(' + '))}</div>
+    </div>`;
+}
+
 function getFilteredPlans() {
     if (!I.results) return [];
     const f = I.filters;
@@ -230,6 +296,12 @@ function getFilteredPlans() {
             cmp = `${a.arrive_date} ${a.arrive_time}`.localeCompare(`${b.arrive_date} ${b.arrive_time}`);
         } else if (field === 'duration') {
             cmp = String(a.lishi).localeCompare(String(b.lishi));
+        } else if (field === 'price') {
+            const pa = planLowestPrice(a);
+            const pb = planLowestPrice(b);
+            const va = pa ? pa.total : Number.POSITIVE_INFINITY;
+            const vb = pb ? pb.total : Number.POSITIVE_INFINITY;
+            cmp = va === vb ? 0 : va < vb ? -1 : 1;
         }
         if (cmp === 0) cmp = String(a.start_time).localeCompare(String(b.start_time));
         return cmp * dir;
@@ -258,7 +330,7 @@ function legCompactHtml(leg) {
 
 function planDetailHtml(plan) {
     const legs = plan.ticketList || [];
-    return `<tr class="detail-row"><td colspan="7"><div class="detail-panel">
+    return `<tr class="detail-row"><td colspan="8"><div class="detail-panel">
       <div style="margin-bottom:4px">换乘站：<b style="color:var(--text)">${esc(plan.middle_station_name)}</b> · 换乘等待 ${esc(plan.wait_time || '--')} · 总历时 ${esc(plan.lishi || '--')} · 换乘类型 ${esc(transferLabel(plan).text)}</div>
       ${legs
           .map((leg, idx) => {
@@ -323,6 +395,7 @@ function renderTable() {
             const row = `<tr class="data-row ${expanded ? 'selected' : ''}" data-key="${esc(key)}">
                 <td><div class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</div><div class="station">${dateLine}</div></td>
                 <td><div class="route-line">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div></td>
+                <td class="plan-price-cell">${lowestPriceHtml(plan)}</td>
                 <td><div class="transfer-cell"><span class="tg ${tr.cls}">${esc(tr.text)}</span><span class="station">等待 ${esc(plan.wait_time || '--')}</span></div></td>
                 <td>${legs.map((l) => ttCodeLink(l.start_train_code, l.start_date || plan.start_date || I.date)).join(' → ')}</td>
                 ${legCells}
@@ -335,7 +408,7 @@ function renderTable() {
         })
         .join('');
     box.innerHTML = `<table class="grid interline-table ${state.settings.density === 'comfortable' ? 'comfortable' : 'dense'}">
-      <thead><tr><th>出发 / 到达</th><th>路线</th><th>换乘</th><th>车次</th><th>第一程</th><th>第二程</th><th>操作</th></tr></thead>
+      <thead><tr><th>出发 / 到达</th><th>路线</th><th>最低价</th><th>换乘</th><th>车次</th><th>第一程</th><th>第二程</th><th>操作</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>`;
 }
@@ -1311,6 +1384,8 @@ export function render(container, context) {
           <option value="arriveTime-asc">到达时间 早→晚</option>
           <option value="duration-asc">总历时 短→长</option>
           <option value="duration-desc">总历时 长→短</option>
+          <option value="price-asc">价格 低→高</option>
+          <option value="price-desc">价格 高→低</option>
         </select>
       </div>`;
     rootEl.appendChild(filterbar);
