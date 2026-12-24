@@ -5,6 +5,7 @@ import { openFavoritesMenu } from '../route-favorites.js';
 import { addDaysStr, downloadExportFile, esc, fmtTime, toCsv, toast } from '../ui.js';
 
 let rootEl = null;
+let ctx = null;
 let querySeq = 0;
 
 const MODE_META = {
@@ -219,13 +220,58 @@ function trainLinkHtml(code) {
     )}" title="查看 ${esc(code)} 次经停站">${esc(code)}</button>`;
 }
 
+function sameStationName(a, b) {
+    const norm = (value) => String(value || '').trim().replace(/站$/, '');
+    return norm(a) !== '' && norm(a) === norm(b);
+}
+
+// 车站名可点击，跳转到对应日期的时刻表-车站查询；
+// 当前已经是该车站的时刻表（A 车站界面里的 A 车站）时输出纯文本，不挂点击事件、不响应也不发请求
+function stationLink(name, date, opts = {}) {
+    const value = String(name || '').trim();
+    if (!value || value === '—') return '<span class="station">—</span>';
+    const current = String(opts.currentStation || '').trim();
+    if (current && sameStationName(current, value)) return esc(value);
+    const day = date || T.result?.date || T.date || '';
+    const code = String(opts.code || '').trim().toUpperCase();
+    return `<span class="station-link" data-station-timetable="${esc(value)}" data-station-code="${esc(
+        code
+    )}" data-station-date="${esc(day)}" title="在时刻表查看 ${esc(value)} 站${day ? ` ${esc(day)}` : ''} 时刻表">${esc(value)}</span>`;
+}
+
+// 时刻表数据里的车站码不一定是电报码，统一按站名查车站库拿准确三字码
+async function openStationTimetable(name, code, date) {
+    const stationName = String(name || '').trim();
+    if (!stationName) return;
+    if (T.result?.mode === 'station' && sameStationName(T.result.station?.name, stationName)) return;
+    let stationCode = '';
+    try {
+        const data = await api(`/api/stations/search?q=${encodeURIComponent(stationName)}`);
+        const items = data.items || [];
+        const exact =
+            items.find((it) => it.name === stationName) ||
+            items.find((it) => it.name === stationName.replace(/站$/, ''));
+        if (exact) stationCode = exact.code;
+    } catch {
+        // 忽略，退回按站名/原码查询
+    }
+    if (!stationCode) stationCode = String(code || '').trim();
+    ctx?.navigate('timetable', {
+        requery: {
+            mode: 'station',
+            station: { code: stationCode || stationName, name: stationName },
+            date: date || T.result?.date || T.date,
+        },
+    });
+}
+
 function trainPanelHtml(res) {
     const stations = res.stations || [];
     const first = stations[0] || {};
     const pills = [
         first.train_class_name ? `<span class="meta-pill">${esc(first.train_class_name)}</span>` : '',
-        res.fromStation ? `<span class="meta-pill">${esc(res.fromStation)} 始发</span>` : '',
-        res.toStation ? `<span class="meta-pill">${esc(res.toStation)} 终到</span>` : '',
+        res.fromStation ? `<span class="meta-pill">${stationLink(res.fromStation, res.date)} 始发</span>` : '',
+        res.toStation ? `<span class="meta-pill">${stationLink(res.toStation, res.date)} 终到</span>` : '',
         `<span class="meta-pill">共 ${stations.length} 站</span>`,
     ]
         .filter(Boolean)
@@ -234,7 +280,7 @@ function trainPanelHtml(res) {
         .map((stop, idx) => {
             return `<tr class="data-row">
                 <td>${idx + 1}</td>
-                <td><span class="code" style="font-size:13px">${esc(stop.station_name)}</span></td>
+                <td><span class="code" style="font-size:13px">${stationLink(stop.station_name, res.date)}</span></td>
                 <td>${esc(stop.station_train_code)}</td>
                 <td>${idx === 0 ? '<span class="station">始发</span>' : `<span class="tt-time">${esc(displayTime(stop.arrive_time))}</span>`}</td>
                 <td>${idx === stations.length - 1 ? '<span class="station">终到</span>' : `<span class="tt-time">${esc(displayTime(stop.start_time))}</span>`}</td>
@@ -294,12 +340,14 @@ function stationPanelHtml(res) {
                 <td>${idx + 1}</td>
                 <td>${trainLinkHtml(row.train_code)}</td>
                 <td><span class="tg gray">${esc(row.train_class_name || '—')}</span></td>
-                <td>${esc(row.origin_station || '—')}</td>
+                <td>${stationLink(row.origin_station || '—', res.date, { currentStation: res.station?.name })}</td>
                 <td>${wholeTimeHtml(row.origin_depart_time, row.origin_depart_day_offset)}</td>
                 <td>${arrive}</td>
                 <td>${depart}</td>
                 <td>${wholeTimeHtml(row.destination_arrive_time, row.destination_arrive_day_offset)}</td>
-                <td>${esc(row.destination_station || '—')}</td>
+                <td>${stationLink(row.destination_station || '—', res.date, {
+                    currentStation: res.station?.name,
+                })}</td>
                 <td>${esc(stay)}</td>
                 <td><span class="station">${esc(row.platform || '—')}</span></td>
             </tr>`;
@@ -342,7 +390,11 @@ function stationPairPanelHtml(res) {
     const fromName = res.from?.name || '';
     const toName = res.to?.name || '';
     const header = `<div class="stop-header">
-        <span class="code">${esc(fromName)} → ${esc(toName)}</span>
+        <span class="code">${stationLink(fromName, res.date, { code: res.from?.code })} → ${stationLink(
+            toName,
+            res.date,
+            { code: res.to?.code }
+        )}</span>
         <div class="meta-pills">
           <span class="meta-pill">${esc(res.date)}</span>
           <span class="meta-pill">站站时刻表</span>
@@ -359,15 +411,24 @@ function stationPairPanelHtml(res) {
     const body = rows
         .map((row, idx) => {
             const dayHint = arriveDayHint(row.start_date || res.date, row.arrive_date);
+            const fromCellName = row.from_station || fromName;
+            const toCellName = row.to_station || toName;
             return `<tr class="data-row">
                 <td>${idx + 1}</td>
                 <td>${trainLinkHtml(row.train_code)}</td>
-                <td>${esc(row.from_station || fromName)}</td>
+                <td>${stationLink(fromCellName, res.date, {
+                    code: sameStationName(fromCellName, fromName) ? res.from?.code : '',
+                })}</td>
                 <td><span class="tt-time">${esc(row.start_time)}</span></td>
-                <td>${esc(row.to_station || toName)}</td>
+                <td>${stationLink(toCellName, res.date, {
+                    code: sameStationName(toCellName, toName) ? res.to?.code : '',
+                })}</td>
                 <td><span class="tt-time">${esc(row.arrive_time)}</span>${dayHint ? `<span class="tt-sub">${esc(dayHint)}</span>` : ''}</td>
                 <td><span class="dur">${esc(row.lishi || '--')}</span></td>
-                <td class="tt-route"><span class="station">${esc(row.origin_station || '—')} → ${esc(row.destination_station || '—')}</span></td>
+                <td class="tt-route"><span class="station">${stationLink(
+                    row.origin_station || '—',
+                    res.date
+                )} → ${stationLink(row.destination_station || '—', res.date)}</span></td>
             </tr>`;
         })
         .join('');
@@ -665,6 +726,7 @@ function setMode(mode) {
 }
 
 export function render(container, context) {
+    ctx = context;
     rootEl = container;
     rootEl.innerHTML = '';
     const requery = context?.params?.requery;
@@ -912,6 +974,16 @@ export function render(container, context) {
 
     const resultHost = document.createElement('div');
     resultHost.addEventListener('click', (e) => {
+        const stEl = e.target.closest('[data-station-timetable]');
+        if (stEl) {
+            e.preventDefault();
+            e.stopPropagation();
+            const stationName = stEl.dataset.stationTimetable || '';
+            // 当前已经是这个车站的时刻表：不响应，避免无意义跳转和请求
+            if (T.result?.mode === 'station' && sameStationName(T.result.station?.name, stationName)) return;
+            void openStationTimetable(stationName, stEl.dataset.stationCode, stEl.dataset.stationDate);
+            return;
+        }
         const stopBtn = e.target.closest('[data-view-stops]');
         if (stopBtn) {
             const code = stopBtn.dataset.viewStops || '';
