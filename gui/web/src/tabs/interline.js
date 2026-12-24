@@ -220,10 +220,13 @@ function lowestPriceHtml(plan) {
     if (!info) return '<span class="station">—</span>';
     const kindText =
         info.kind === 'available' ? '全程有票最低价' : info.kind === 'waitlist' ? '候补最低价' : '参考最低价（当前无票）';
-    const tagText = info.kind === 'available' ? '最低' : info.kind === 'waitlist' ? '候补' : '无票';
-    const tagCls = info.kind === 'available' ? 'ok' : info.kind === 'waitlist' ? 'hou' : 'no';
+    // 只在非全程有票时标注状态，不在每行贴“最低”字样（列名已是“最低价”）
+    const tagHtml =
+        info.kind === 'available'
+            ? ''
+            : `<span class="pp-tag ${info.kind === 'waitlist' ? 'hou' : 'no'}">${info.kind === 'waitlist' ? '候补' : '无票'}</span>`;
     return `<div class="plan-price ${info.kind}" title="${esc(`${kindText}：${info.detail}`)}">
-        <div class="pp-line"><span class="pp-num">${money(info.total)}</span><span class="pp-tag ${tagCls}">${tagText}</span></div>
+        <div class="pp-line"><span class="pp-num">${money(info.total)}</span>${tagHtml}</div>
         <div class="pp-seats">${esc(info.seats.filter(Boolean).join(' + '))}</div>
     </div>`;
 }
