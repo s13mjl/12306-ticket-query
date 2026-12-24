@@ -124,6 +124,41 @@ function ttCodeLink(code, date) {
     return `<span class="code link" style="font-size:13px" data-timetable-code="${esc(value)}" data-timetable-date="${esc(date || '')}" title="在时刻表查看 ${esc(value)}">${esc(value)}</span>`;
 }
 
+// 车站名可点击，跳转到对应日期的时刻表-车站查询
+function stationLink(name, code, date) {
+    const value = String(name || '').trim();
+    if (!value) return '';
+    const day = date || '';
+    return `<span class="station-link" data-station-timetable="${esc(value)}" data-station-code="${esc(
+        String(code || '').trim().toUpperCase()
+    )}" data-station-date="${esc(day)}" title="在时刻表查看 ${esc(value)} 站${day ? ` ${esc(day)}` : ''} 时刻表">${esc(value)}</span>`;
+}
+
+async function openStationTimetable(name, code, date) {
+    const stationName = String(name || '').trim();
+    if (!stationName) return;
+    let stationCode = String(code || '').trim();
+    if (!stationCode) {
+        try {
+            const data = await api(`/api/stations/search?q=${encodeURIComponent(stationName)}`);
+            const items = data.items || [];
+            const exact =
+                items.find((it) => it.name === stationName) ||
+                items.find((it) => it.name === stationName.replace(/站$/, ''));
+            if (exact) stationCode = exact.code;
+        } catch {
+            // 忽略，退回按站名查询
+        }
+    }
+    ctx?.navigate('timetable', {
+        requery: {
+            mode: 'station',
+            station: { code: stationCode || stationName, name: stationName },
+            date: date || I.date,
+        },
+    });
+}
+
 function keywordFilterDisplay(values) {
     if (!values || !values.length) return '车次 / 换乘站';
     if (values.length <= 2) return values.join(' + ');
@@ -354,12 +389,24 @@ function legCompactHtml(leg) {
 
 function planDetailHtml(plan) {
     const legs = plan.ticketList || [];
+    const planDate = plan.start_date || I.date;
     return `<tr class="detail-row"><td colspan="8"><div class="detail-panel">
-      <div style="margin-bottom:4px">换乘站：<b style="color:var(--text)">${esc(plan.middle_station_name)}</b> · 换乘等待 ${esc(plan.wait_time || '--')} · 总历时 ${esc(plan.lishi || '--')} · 换乘类型 ${esc(transferLabel(plan).text)}</div>
+      <div style="margin-bottom:4px">换乘站：<b style="color:var(--text)">${stationLink(
+          plan.middle_station_name,
+          plan.middle_station_code,
+          plan.middle_date || planDate
+      )}</b> · 换乘等待 ${esc(plan.wait_time || '--')} · 总历时 ${esc(plan.lishi || '--')} · 换乘类型 ${esc(transferLabel(plan).text)}</div>
       ${legs
           .map((leg, idx) => {
               const prices = leg.prices || [];
-              return `<div class="leg-title">第 ${idx + 1} 程：${ttCodeLink(leg.start_train_code, leg.start_date || plan.start_date || I.date)} ${esc(leg.from_station)} ${esc(leg.start_time)} → ${esc(leg.to_station)} ${esc(leg.arrive_time)}（历时 ${esc(leg.lishi)}）${saleHintHtml(leg, true)}</div>
+              const legDate = leg.start_date || planDate;
+              return `<div class="leg-title">第 ${idx + 1} 程：${ttCodeLink(leg.start_train_code, legDate)} ${stationLink(
+                  leg.from_station,
+                  leg.from_station_telecode,
+                  legDate
+              )} ${esc(leg.start_time)} → ${stationLink(leg.to_station, leg.to_station_telecode, leg.arrive_date || legDate)} ${esc(
+                  leg.arrive_time
+              )}（历时 ${esc(leg.lishi)}）${saleHintHtml(leg, true)}</div>
               <table class="leg-table"><thead><tr><th>席别</th><th>票价</th><th>余票</th></tr></thead><tbody>
                 ${prices
                     .map((p) => {
@@ -427,9 +474,16 @@ function renderTable() {
             const dateLine = `${plan.start_date}${plan.arrive_date && plan.arrive_date !== plan.start_date ? ' → ' + esc(plan.arrive_date) : ''} · 历时 ${esc(plan.lishi)}`;
             const planPrice = planLowestPrice(plan);
             const isLowest = cheapestTotal !== null && planPrice && planPrice.total === cheapestTotal;
+            const fromDate = plan.start_date || I.date;
+            const middleDate = plan.middle_date || (legs[0] && legs[0].arrive_date) || fromDate;
+            const endDate = plan.arrive_date || fromDate;
             const row = `<tr class="data-row ${expanded ? 'selected' : ''}" data-key="${esc(key)}">
                 <td><div class="time" style="font-size:13px">${esc(plan.start_time)} → ${esc(plan.arrive_time)}</div><div class="station">${dateLine}</div></td>
-                <td><div class="route-line">${esc(plan.from_station_name)} → ${esc(plan.middle_station_name)} → ${esc(plan.end_station_name)}</div></td>
+                <td><div class="route-line">${stationLink(plan.from_station_name, plan.from_station_code, fromDate)} → ${stationLink(
+                    plan.middle_station_name,
+                    plan.middle_station_code,
+                    middleDate
+                )} → ${stationLink(plan.end_station_name, plan.end_station_code, endDate)}</div></td>
                 <td class="plan-price-cell">${lowestPriceHtml(plan, isLowest)}</td>
                 <td><div class="transfer-cell"><span class="tg ${tr.cls}">${esc(tr.text)}</span><span class="station">等待 ${esc(plan.wait_time || '--')}</span></div></td>
                 <td>${legs.map((l) => ttCodeLink(l.start_train_code, l.start_date || plan.start_date || I.date)).join(' → ')}</td>
@@ -1627,6 +1681,13 @@ export function render(container, context) {
     I.els.table = tableWrap;
     tableWrap.addEventListener('click', (e) => {
         if (e.target.closest('a')) return;
+        const stEl = e.target.closest('[data-station-timetable]');
+        if (stEl) {
+            e.preventDefault();
+            e.stopPropagation();
+            void openStationTimetable(stEl.dataset.stationTimetable, stEl.dataset.stationCode, stEl.dataset.stationDate);
+            return;
+        }
         const ttEl = e.target.closest('[data-timetable-code]');
         if (ttEl) {
             ctx?.navigate('timetable', {
