@@ -157,9 +157,61 @@ function routeKey(route) {
         .join('>');
 }
 
-function routeStationNames(route) {
+function routeStationRefs(route) {
     if (!route.legs.length) return [];
-    return [route.legs[0].from_station, ...route.legs.map((leg) => leg.to_station)];
+    const first = route.legs[0];
+    const refs = [
+        {
+            name: first.from_station,
+            date: first.start_date || route.start_date,
+        },
+    ];
+    for (const leg of route.legs) {
+        refs.push({
+            name: leg.to_station,
+            date: leg.arrive_date || leg.start_date || route.start_date,
+        });
+    }
+    return refs;
+}
+
+function routeStationNames(route) {
+    return routeStationRefs(route).map((item) => item.name);
+}
+
+// 车站名可点击，跳转到对应日期的时刻表-车站查询
+function stationLink(name, code, date) {
+    const value = String(name || '').trim();
+    if (!value) return '';
+    const day = date || M.date || '';
+    return `<span class="station-link" data-station-timetable="${esc(value)}" data-station-code="${esc(
+        String(code || '').trim().toUpperCase()
+    )}" data-station-date="${esc(day)}" title="在时刻表查看 ${esc(value)} 站${day ? ` ${esc(day)}` : ''} 时刻表">${esc(value)}</span>`;
+}
+
+// 多次中转数据里的车站码不一定是时刻表用的电报码（例如佛山西 FXA≠FOQ），统一按站名在车站库里查准确三字码
+async function openStationTimetable(name, code, date) {
+    const stationName = String(name || '').trim();
+    if (!stationName) return;
+    let stationCode = '';
+    try {
+        const data = await api(`/api/stations/search?q=${encodeURIComponent(stationName)}`);
+        const items = data.items || [];
+        const exact =
+            items.find((it) => it.name === stationName) ||
+            items.find((it) => it.name === stationName.replace(/站$/, ''));
+        if (exact) stationCode = exact.code;
+    } catch {
+        // 忽略，退回按站名/原码查询
+    }
+    if (!stationCode) stationCode = String(code || '').trim();
+    ctx?.navigate('timetable', {
+        requery: {
+            mode: 'station',
+            station: { code: stationCode || stationName, name: stationName },
+            date: date || M.date,
+        },
+    });
 }
 
 function getVisibleRoutes() {
@@ -243,14 +295,28 @@ function routeDetailHtml(route) {
           <div class="mt-leg-body">
             <div class="mt-leg-head">
               <span class="code link" data-timetable-code="${esc(leg.train_code)}" data-timetable-date="${esc(leg.start_date || '')}" title="在时刻表查看 ${esc(leg.train_code)}">${esc(leg.train_code)}</span>
-              <span class="station">${esc(leg.origin_station || '—')} → ${esc(leg.destination_station || '—')}</span>
+              <span class="station">${
+                  leg.origin_station ? stationLink(leg.origin_station, '', leg.start_date || route.start_date) : '—'
+              } → ${
+                  leg.destination_station
+                      ? stationLink(leg.destination_station, '', leg.arrive_date || leg.start_date || route.start_date)
+                      : '—'
+              }</span>
               <span class="dur">${esc(leg.lishi || '--')}</span>
               ${typeof leg.min_price === 'number' ? `<span class="mt-leg-price" title="本程最低价">${esc(money(leg.min_price))}</span>` : ''}
             </div>
             <div class="mt-leg-times">
-              <span><strong>${esc(leg.from_station)}</strong> ${departDay ? `<span class="tt-sub">${esc(departDay)}</span>` : ''}<span class="tt-time">${esc(leg.start_time)}</span> 开</span>
+              <span><strong>${stationLink(
+                  leg.from_station,
+                  '',
+                  leg.start_date || route.start_date
+              )}</strong> ${departDay ? `<span class="tt-sub">${esc(departDay)}</span>` : ''}<span class="tt-time">${esc(leg.start_time)}</span> 开</span>
               <span class="mt-arrow">→</span>
-              <span><strong>${esc(leg.to_station)}</strong> ${arriveDay ? `<span class="tt-sub">${esc(arriveDay)}</span>` : ''}<span class="tt-time">${esc(leg.arrive_time)}</span> 到</span>
+              <span><strong>${stationLink(
+                  leg.to_station,
+                  '',
+                  leg.arrive_date || leg.start_date || route.start_date
+              )}</strong> ${arriveDay ? `<span class="tt-sub">${esc(arriveDay)}</span>` : ''}<span class="tt-time">${esc(leg.arrive_time)}</span> 到</span>
             </div>
           </div>
         </div>`);
@@ -261,13 +327,21 @@ function routeDetailHtml(route) {
             if (transfer.same_train) {
                 parts.push(`<div class="mt-transfer-row same">
                   <span class="mt-transfer-label">同车换乘</span>
-                  <span class="mt-transfer-station">${esc(transfer.station)}</span>
+                  <span class="mt-transfer-station">${stationLink(
+                      transfer.station,
+                      '',
+                      transfer.depart_date || transfer.arrive_date
+                  )}</span>
                   <span class="station">无需下车换乘，不受换乘时间下限限制</span>
                 </div>`);
             } else {
                 parts.push(`<div class="mt-transfer-row ${tight ? 'tight' : ''}">
                   <span class="mt-transfer-label">换乘</span>
-                  <span class="mt-transfer-station">${esc(transfer.station)}</span>
+                  <span class="mt-transfer-station">${stationLink(
+                      transfer.station,
+                      '',
+                      transfer.depart_date || transfer.arrive_date
+                  )}</span>
                   <span class="station">${esc(transfer.arrive_time)} 到${nextDay ? `（${esc(nextDay)}）` : ''} → ${esc(transfer.depart_time)} 开</span>
                   <span class="tg ${tight ? 'red' : 'gold'}">${tight ? '换乘较紧' : '同站换乘'}</span>
                   <span>等待 <strong>${esc(formatDuration(transfer.wait_minutes))}</strong></span>
@@ -281,7 +355,7 @@ function routeDetailHtml(route) {
 function routeCardHtml(route, idx) {
     const key = routeKey(route);
     const expanded = M.expanded.has(key);
-    const stations = routeStationNames(route);
+    const stationRefs = routeStationRefs(route);
     const day = dayHint(route.start_date, route.arrive_date);
     const sameTrainCount = route.transfers.filter((item) => item.same_train).length;
     const pills = [
@@ -294,8 +368,8 @@ function routeCardHtml(route, idx) {
     ]
         .filter(Boolean)
         .join('');
-    const pathHtml = stations
-        .map((name) => `<span class="mt-station-pill">${esc(name)}</span>`)
+    const pathHtml = stationRefs
+        .map((st) => `<span class="mt-station-pill">${stationLink(st.name, '', st.date)}</span>`)
         .join('<span class="mt-path-arrow">→</span>');
     return `<div class="panel mt-card" data-route-index="${idx}">
       <div class="panel-head">
@@ -912,6 +986,17 @@ export function render(container, context) {
     });
 
     M.els.resultHost.addEventListener('click', (e) => {
+        const stEl = e.target.closest('[data-station-timetable]');
+        if (stEl) {
+            e.preventDefault();
+            e.stopPropagation();
+            void openStationTimetable(
+                stEl.dataset.stationTimetable,
+                stEl.dataset.stationCode,
+                stEl.dataset.stationDate
+            );
+            return;
+        }
         const ttEl = e.target.closest('[data-timetable-code]');
         if (ttEl) {
             ctx?.navigate('timetable', {
