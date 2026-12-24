@@ -6,8 +6,6 @@ import { esc, fmtTime, toast } from '../ui.js';
 let rootEl = null;
 let querySeq = 0;
 
-const QUICK_STATIONS = ['北京南', '上海虹桥', '广州南', '深圳北', '成都东', '杭州东'];
-
 const S = {
     station: null,
     result: null,
@@ -17,6 +15,25 @@ const S = {
     btn: null,
     els: {},
 };
+
+// 快捷查询使用自己收藏的车站
+function renderQuickBar() {
+    const bar = S.els.quick;
+    if (!bar) return;
+    const stations = (state.favorites?.stations || []).filter((s) => s && s.name);
+    if (!stations.length) {
+        bar.innerHTML = `<div class="fgroup"><span class="lbl">快捷查询</span><span class="station">暂无收藏车站，可在「时刻表 → 车站」查询后点「收藏车站」添加</span></div>`;
+        return;
+    }
+    bar.innerHTML = `<div class="fgroup"><span class="lbl">快捷查询</span>${stations
+        .map(
+            (s) =>
+                `<button type="button" class="tog" data-quick-code="${esc(s.code || '')}" data-quick-name="${esc(
+                    s.name
+                )}" title="查询 ${esc(s.name)} 起售时间${s.code ? `（${esc(s.code)}）` : ''}">${esc(s.name)}</button>`
+        )
+        .join('')}</div>`;
+}
 
 function renderResult() {
     const box = S.els.result;
@@ -162,19 +179,27 @@ export function render(container, context) {
 
     const quickBar = document.createElement('div');
     quickBar.className = 'filterbar';
-    quickBar.innerHTML = `<div class="fgroup"><span class="lbl">快捷查询</span>${QUICK_STATIONS.map(
-        (name) => `<button type="button" class="tog" data-quick="${esc(name)}">${esc(name)}</button>`
-    ).join('')}</div>`;
+    quickBar.innerHTML = '';
+    S.els.quick = quickBar;
     quickBar.addEventListener('click', (e) => {
-        const btn = e.target.closest('[data-quick]');
+        const btn = e.target.closest('[data-quick-code], [data-quick-name]');
         if (!btn) return;
-        const name = btn.dataset.quick || '';
-        S.picker.setValue(null, { silent: true });
-        S.picker.input.value = name;
-        S.station = null;
+        const code = String(btn.dataset.quickCode || '').trim();
+        const name = String(btn.dataset.quickName || '').trim();
+        if (!name && !code) return;
+        if (code && name) {
+            const ref = { code, name };
+            S.picker.setValue(ref, { silent: true });
+            S.station = ref;
+        } else {
+            S.picker.setValue(null, { silent: true });
+            S.picker.input.value = name || code;
+            S.station = null;
+        }
         void runQuery();
     });
     rootEl.appendChild(quickBar);
+    renderQuickBar();
 
     const result = document.createElement('div');
     rootEl.appendChild(result);
