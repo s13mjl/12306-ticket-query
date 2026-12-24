@@ -823,6 +823,9 @@ export type InterlineQueryInput = {
     showWZ?: boolean;
     includeNoTicket?: boolean;
     strictMiddleStation?: boolean;
+    strictFrom?: boolean;
+    strictTo?: boolean;
+    strictMiddle?: boolean;
     trainFilterFlags?: string;
     earliestStartTime?: number;
     latestStartTime?: number;
@@ -872,6 +875,34 @@ function planMatchesMiddleStation(plan: InterlineInfo, station: StationData): bo
     const codeB = String(station.station_code || '').trim().toUpperCase();
     if (codeA && codeB && codeA === codeB) return true;
     return cleanStationName(plan.middle_station_name) === cleanStationName(station.station_name);
+}
+
+function stationRefMatches(nameA: unknown, codeA: unknown, station: StationData): boolean {
+    const code1 = String(codeA || '').trim().toUpperCase();
+    const code2 = String(station.station_code || '').trim().toUpperCase();
+    if (code1 && code2 && code1 === code2) return true;
+    return cleanStationName(String(nameA || '')) === cleanStationName(station.station_name);
+}
+
+// 严格筛选-出发：第一程出发站必须与所选出发站一致
+function planMatchesFromStation(plan: InterlineInfo, station: StationData): boolean {
+    const first: Partial<TicketInfo> = (plan.ticketList || [])[0] || {};
+    return stationRefMatches(
+        first.from_station || plan.from_station_name,
+        first.from_station_telecode || plan.from_station_code,
+        station
+    );
+}
+
+// 严格筛选-到达：最后一程到达站必须与所选到达站一致
+function planMatchesToStation(plan: InterlineInfo, station: StationData): boolean {
+    const legs = plan.ticketList || [];
+    const last: Partial<TicketInfo> = legs[legs.length - 1] || {};
+    return stationRefMatches(
+        last.to_station || plan.end_station_name,
+        last.to_station_telecode || plan.end_station_code,
+        station
+    );
 }
 
 function interlinePlanKey(plan: InterlineInfo): string {
@@ -1429,10 +1460,19 @@ async function queryInterlineForMiddle(
         }
     }
     if (officialError && !combined.length) throw officialError;
-    const scoped =
-        q.strictMiddleStation && middleStation
-            ? combined.filter((plan) => planMatchesMiddleStation(plan, middleStation))
-            : combined;
+    // 严格筛选要在按 limitedNum 截断之前做：开了严格筛选时返回的方案里不包含未通过筛选的，
+    // 否则名额会被同城其它站等不符合条件的方案占掉，筛完之后就凑不满 N 条、容易遗漏
+    let scoped = combined;
+    if (q.strictFrom) {
+        scoped = scoped.filter((plan) => planMatchesFromStation(plan, fromStation));
+    }
+    if (q.strictTo) {
+        scoped = scoped.filter((plan) => planMatchesToStation(plan, toStation));
+    }
+    const strictMiddle = Boolean(middleStation) && (Boolean(q.strictMiddle) || Boolean(q.strictMiddleStation));
+    if (strictMiddle && middleStation) {
+        scoped = scoped.filter((plan) => planMatchesMiddleStation(plan, middleStation));
+    }
     return selectInterlinePlans(scoped, limitedNum, q.includeNoTicket !== false);
 }
 

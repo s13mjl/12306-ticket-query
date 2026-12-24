@@ -986,6 +986,10 @@ async function runQuery({ recordHistory = true } = {}) {
                 to: I.to.code,
                 middleStation: middleCodes.length === 1 ? middleCodes[0] : '',
                 middleStations: middleCodes,
+                // 严格筛选交给服务端在按方案数截断之前过滤，避免限额被不符合条件的方案占掉
+                strictFrom: Boolean(I.filters.strictFrom),
+                strictTo: Boolean(I.filters.strictTo),
+                strictMiddle: Boolean(I.filters.strictMiddle),
                 showWZ: I.showWZ,
                 // 勾选“只看有票”时仅查询官方有票方案；默认同时补齐候补/无票联程
                 includeNoTicket: !I.filters.onlyAvailable,
@@ -1325,9 +1329,14 @@ export function render(container, context) {
             const key = strictFilterKey(strictBtn.dataset.strict);
             I.filters[key] = !I.filters[key];
             updateFilterControls();
-            renderTable();
-            renderStatus();
-            if (key === 'strictMiddle') void loadCalendar();
+            // 严格筛选参与服务端查询（在截断方案数之前过滤），切换后需要重新查询
+            if (I.results !== null && !I.loading) {
+                void runQuery({ recordHistory: false });
+            } else {
+                renderTable();
+                renderStatus();
+                if (key === 'strictMiddle') void loadCalendar();
+            }
             return;
         }
         const clearTimeBtn = e.target.closest('[data-clear-time]');
